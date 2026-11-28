@@ -50,7 +50,7 @@ class UserForumTopic(Base):
     )
 
     id = Column(Integer, primary_key=True)
-    owner_bot_id = Column(BigInteger, ForeignKey("user_session.bot_user_id"), index=True, nullable=False)
+    owner_bot_id = Column(BigInteger, ForeignKey("user_sessions.bot_user_id"), index=True, nullable=False)
     scope = Column(String, nullable=False)
     forum_chat_id = Column(BigInteger, nullable=False)
     target_user_id = Column(BigInteger, index=True, nullable=False)
