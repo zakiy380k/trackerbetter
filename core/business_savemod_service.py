@@ -1,4 +1,3 @@
-# core/business_savemod_service.p
 # core/business_savemod_service.py
 """
 SaveMod для Business Connection (Универсальный для Multibot режима).
@@ -447,11 +446,10 @@ class BusinessSaveModService:
         return False
 
     async def _save_media_to_log(self, message: Message, owner_id: int, prefix: str = "") -> str | None:
-        """Скачивает медиа через бота-получателя, льёт в единый топик пользователя бота в лог-группе."""
+        """Скачивает медиа через бота-получателя, льёт в топик пользователя бота в лог-группе."""
         media_type = self._detect_media_type(message)
         if not media_type:
             return None
-        # Временное фото сохраняет только обработчик ответа владельца.
         if message.photo and self._check_ttl(message):
             return None
 
@@ -778,7 +776,8 @@ class BusinessSaveModService:
         info_text: str,
         active_bot: Bot,
     ):
-        owner_name = await self.get_entity_name(owner_id, bot=active_bot)
+        target_id = saved.sender_id or saved.chat_id or owner_id
+        topic_user_name = await self.get_entity_name(target_id, bot=active_bot)
 
         async def _send(thread_id: int):
             if not saved.file_id:
@@ -841,7 +840,8 @@ class BusinessSaveModService:
             owner_bot_id=owner_id,
             scope="user",
             forum_chat_id=forum_chat_id,
-            user_name=owner_name,
+            target_user_id=target_id,
+            user_name=topic_user_name,
             send_fn=_send,
         )
 
