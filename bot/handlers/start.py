@@ -5,17 +5,21 @@ from aiogram.types import (
     Message,
     CallbackQuery,
     BusinessConnection,
+    ChatMemberUpdated,
     BotCommand,
     BotCommandScopeDefault,
 )
 from aiogram.methods.base import TelegramMethod
-from sqlalchemy import select, distinct
+from sqlalchemy import select
 
-from db.models import UserBot, UserSession, SavedMessage
+from db.models import UserBot, UserSession
 from db.session import AsyncSessionLocal
 from core import tasks
 
 router = Router()
+
+# Хранилище групп, где состоит бот: chat_id -> title
+_bot_groups: dict[int, str] = {}
 
 
 class SendRichMessage(TelegramMethod[Message]):
@@ -155,6 +159,54 @@ def setup_start_handlers(shared_session_manager, tracker_service, savemod_servic
     _user_bot_service = user_bot_service
 
 
+# ─────────────────── ОТСЛЕЖИВАНИЕ ГРУПП БОТА ─────────────────── #
+
+@router.my_chat_member()
+async def on_my_chat_member(event: ChatMemberUpdated):
+    """Обновляет список групп, в которых состоит бот."""
+    chat = event.chat
+    if chat.type not in ("group", "supergroup"):
+        return
+
+    new_status = event.new_chat_member.status
+    if new_status in ("member", "administrator", "creator"):
+        _bot_groups[chat.id] = chat.title or f"ID:{chat.id}"
+    elif new_status in ("left", "kicked"):
+        _bot_groups.pop(chat.id, None)
+
+
+async def _get_bot_groups_list(bot, user_id: int) -> list[str]:
+    """Возвращает актуальный список групп, где сейчас состоит бот."""
+    candidate_ids: set[int] = set(_bot_groups.keys())
+
+    async with AsyncSessionLocal() as session:
+        res = await session.execute(
+            select(UserSession.custom_forum_chat_id).where(
+                UserSession.bot_user_id == user_id,
+                UserSession.custom_forum_chat_id.is_not(None),
+            )
+        )
+        for cid in res.scalars().all():
+            if cid:
+                candidate_ids.add(int(cid))
+
+    result_lines: list[str] = []
+    for cid in list(candidate_ids)[:30]:
+        try:
+            member = await bot.get_chat_member(cid, bot.id)
+            if getattr(member, "status", None) in ("left", "kicked"):
+                _bot_groups.pop(cid, None)
+                continue
+            chat = await bot.get_chat(cid)
+            title = chat.title or _bot_groups.get(cid) or f"ID:{cid}"
+            _bot_groups[cid] = title
+            result_lines.append(f"• {title}")
+        except Exception:
+            continue
+
+    return result_lines
+
+
 # ─────────────────────── RICH MESSAGE BUTTONS ─────────────────────────── #
 
 def get_welcome_keyboard() -> list[str]:
@@ -214,403 +266,6 @@ def get_profile_keyboard(user: UserSession) -> list[str]:
 
 # ─────────────────────── ПРОФИЛЬ ─────────────────────────── #
 
-async def _get_user_chats_list(user_id: int, bot) -> list[str]:
-    async with AsyncSessionLocal() as session:
-        res = await session.execute(
-            select(distinct(SavedMessage.chat_id)).where(
-                SavedMessage.owner_bot_id == user_id,
-                SavedMessage.chat_id.is_not(None),
-                SavedMessage.chat_id != user_id,
-            )
-        )
-        chat_ids = [cid for cid in res.scalars().all() if cid]
-
-    if not chat_ids:
-        return []
-
-    names = []
-    client = None
-    if _session_manager:
-        try:
-            client = await _session_manager.get_client(user_id)
-        except Exception:
-            client = None
-
-    for cid in chat_ids[:20]:
-        name = f"ID:{cid}"
-        try:
-            if getattr(_savemod_service, "get_entity_name", None) and client:
-                name = await _savemod_service.get_entity_name(client, cid)
-            else:
-                from core.business_savemod_service import get_service as get_biz_service
-                biz = get_biz_service()
-                name = await biz.get_entity_name(cid, bot=bot)
-        except Exception:
-            name = f"ID:{cid}"
-        names.append(f"• {name}")
-
-    return names
-
-
-def _build_profile_text(user_id: int, user: UserSession, user_bots: list, user_chats: list[str] | None = None) -> str:
-    sm_status = "🟢 Включен" if user.savemod_enabled else "🔴 Выключен"
-
-    bots_list_text = (
-        "\n".join([f"• @{b.username}" for b in user_bots])
-        if user_bots
-        else "<i>Нет созданных ботов</i>"
-    )
-
-    chats = user_chats or []
-    chats_list_text = "\n".join(chats) if chats else "<i>Нет сохранённых чатов</i>"
-
-    if getattr(user, "connection_type", "full") == "business":
-        bc_status = "✅ Активно" if user.business_connection_id else "❌ Неактивно"
-
-        connection_info = (
-            "💼 <b>Режим:</b> Business Connection\n"
-            f"🔗 <b>Подключение:</b> {bc_status}\n"
-            f"💾 <b>SaveMod:</b> {sm_status}"
-        )
-    else:
-        tr_status = "🟢 Запущен" if tasks.is_tracker_running(user_id) else "🔴 Остановлен"
-
-        connection_info = (
-            "🔐 <b>Режим:</b> Полный доступ\n"
-            f"💾 <b>SaveMod:</b> {sm_status}\n"
-            f"📡 <b>Tracker:</b> {tr_status}"
-        )
-
-    return (
-        "👤 <b>ТВОЙ ПРОФИЛЬ</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        f"🆔 <b>ID:</b> <code>{user_id}</code>\n\n"
-        f"{connection_info}\n\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        f"💬 <b>ТВОИ ЧАТЫ ({len(chats)})</b>\n\n"
-        f"{chats_list_text}\n\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        f"🤖 <b>ТВОИ БОТЫ ({len(user_bots)})</b>\n\n"
-        f"{bots_list_text}\n\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        "<b>@TrackerZaki_Bot</b>"
-    )
-
-
-async def safe_edit(message: Message, text: str, buttons=None, media=None):
-    """Обновляет Rich Message, включая текст, кнопки и медиа."""
-    html = text
-
-    if buttons:
-        html += "".join(buttons)
-
-    rich_message = {
-        "html": html.replace("\n", "<br>")
-    }
-
-    if media is not None:
-        rich_message["media"] = [{
-            "id": "start_cover",
-            "media": {
-                "type": "photo",
-                "media": media,
-            },
-        }]
-
-    try:
-        await message.bot(EditRichMessageText(
-            chat_id=message.chat.id,
-            message_id=message.message_id,
-            rich_message=rich_message,
-        ))
-    except Exception as e:
-        if "message is not modified" not in str(e).lower():
-            print(f"[start] safe_edit error: {e}")
-
-
-# ─────────────────────── /start ─────────────────────────── #
-
-@router.message(Command("start"))
-async def start_command_handler(message: Message):
-    user_id = message.from_user.id
-
-    async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(UserSession).where(UserSession.bot_user_id == user_id)
-        )
-        user = result.scalar_one_or_none()
-
-        result_bot = await session.execute(
-            select(UserBot).where(UserBot.owner_id == user_id)
-        )
-        my_bots = result_bot.scalars().all()
-
-    if user and (user.business_connection_id or user.session_string):
-        my_chats = await _get_user_chats_list(user_id, message.bot)
-        await send_rich_message(
-            message.bot,
-            message.chat.id,
-            _build_profile_text(user_id, user, my_bots, my_chats)
-            + "".join(get_profile_keyboard(user)),
-        )
-        return
-
-    photo = FSInputFile("Png/starttutor.png")
-    welcome_html = (
-        '<img src="tg://photo?id=start_cover"/>'
-        + WELCOME_TEXT
-        + "".join(get_welcome_keyboard())
-    )
-    await send_rich_message(message.bot, message.chat.id, welcome_html, media=photo)
-
-
-@router.message(Command("help"))
-async def help_command_handler(message: Message):
-    await message.answer(
-        "📌 <b>Список команд</b>\n\n"
-        "• /start — открыть профиль или главное меню\n"
-        "• /setforum — привязать форум-группу для удалённых сообщений\n"
-        "• /auth — авторизовать аккаунт через сессию\n"
-        "• /help — показать этот список",
-        parse_mode="HTML",
-    )
-
-
-@router.callback_query(F.data == "back_welcome")
-async def callback_back_welcome(callback: CallbackQuery):
-    await callback.answer()
-
-    photo = FSInputFile("Png/starttutor.png")
-
-    welcome_html = (
-        '<img src="tg://photo?id=start_cover"/>'
-        + WELCOME_TEXT
-    )
-
-    await safe_edit(
-        callback.message,
-        welcome_html,
-        get_welcome_keyboard(),
-        media=photo,
-    )
-
-
-@router.callback_query(F.data == "open_connect")
-async def callback_open_connect(callback: CallbackQuery):
-    await callback.answer()
-    await safe_edit(
-        callback.message,
-        CONNECT_TEXT,
-        get_connect_keyboard(),
-    )
-
-
-@router.callback_query(F.data == "mode_business")
-async def callback_mode_business(callback: CallbackQuery):
-    await callback.answer()
-    user_id = callback.from_user.id
-
-    async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(UserSession).where(UserSession.bot_user_id == user_id)
-        )
-        user = result.scalar_one_or_none()
-
-        if not user:
-            user = UserSession(
-                bot_user_id=user_id,
-                savemod_enabled=True,
-                connection_type="business",
-            )
-            session.add(user)
-        else:
-            user.connection_type = "business"
-        await session.commit()
-
-    await safe_edit(
-        callback.message,
-        BUSINESS_TEXT,
-        get_business_keyboard(),
-    )
-
-
-@router.callback_query(F.data == "check_bc")
-async def callback_check_bc(callback: CallbackQuery):
-    await callback.answer()
-    user_id = callback.from_user.id
-
-    async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(UserSession).where(UserSession.bot_user_id == user_id)
-        )
-        user = result.scalar_one_or_none()
-
-    if user and user.business_connection_id:
-        await safe_edit(
-            callback.message,
-            "✅ <b>Business Connection активен!</b>\n\n"
-            "SaveMod работает — удалённые сообщения из бизнес-чатов "
-            "будут восстанавливаться и отправляться тебе.\n\n"
-            "Напиши /start чтобы открыть профиль.",
-        )
-    else:
-        await safe_edit(
-            callback.message,
-            "❌ <b>Подключение не найдено</b>\n\n"
-            "Убедись что добавил бота в:\n"
-            "<b>Настройки → Telegram для бизнеса → Чат-боты</b>\n\n"
-            "После добавления нажми кнопку снова.",
-            get_business_keyboard(),
-        )
-
-
-# ─────────────────── BUSINESS CONNECTION EVENT ──────────────────── #
-
-@router.business_connection()
-async def on_business_connection(bc: BusinessConnection):
-    """Срабатывает когда юзер подключает/отключает бота как бизнес-бота."""
-    from core.business_savemod_service import get_service
-
-    user_id = bc.user.id
-
-    async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(UserSession).where(UserSession.bot_user_id == user_id)
-        )
-        user = result.scalar_one_or_none()
-
-        if bc.is_enabled:
-            if not user:
-                user = UserSession(
-                    bot_user_id=user_id,
-                    savemod_enabled=True,
-                    connection_type="business",
-                    business_connection_id=bc.id,
-                )
-                session.add(user)
-            else:
-                user.connection_type = "business"
-                user.business_connection_id = bc.id
-                user.savemod_enabled = True
-            await session.commit()
-
-            try:
-                get_service().register_connection(bc.id, user_id)
-            except Exception as e:
-                print(f"[BC] register_connection error: {e}")
-
-            try:
-                await bc.bot.send_message(
-                    user_id,
-                    "✅ <b>Business Connection подключён!</b>\n\n"
-                    "SaveMod активирован — удалённые сообщения из бизнес-чатов "
-                    "будут восстанавливаться и отправляться тебе.\n\n"
-                    "Напиши /start для управления.",
-                    parse_mode="HTML",
-                )
-            except Exception as e:
-                print(f"[BC] Уведомление не доставлено {user_id}: {e}")
-        else:
-            if user:
-                user.business_connection_id = None
-                await session.commit()
-            try:
-                await bc.bot.send_message(
-                    user_id,
-                    "❌ Business Connection отключён. SaveMod деактивирован.",
-                )
-            except Exception:
-                pass
-
-
-# ─────────────────── ДИСКЛЕЙМЕР ──────────────────── #
-
-@router.callback_query(F.data == "disclamer")
-async def callback_disclamer(callback: CallbackQuery):
-    await callback.answer()
-    await safe_edit(
-        callback.message,
-        "⚠️ <b>Дисклеймер</b>\n\n"
-        "Бота сделал Я, Данечек. Мне все равно на вас, на ваш акк, "
-        "если хотите юзайте, если нет — не юзайте. "
-        "Я не храню ваши данные, не взламываю аккаунты. "
-        "Если есть баги, предложения — пишите мне.",
-    )
-
-
-# ─────────────────── ПРОФИЛЬ CALLBACKS ──────────────────── #
-
-@router.callback_query(F.data == "toggle_savemod")
-async def callback_toggle_savemod(callback: CallbackQuery):
-    await callback.answer()
-    user_id = callback.from_user.id
-
-    async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(UserSession).where(UserSession.bot_user_id == user_id)
-        )
-        user = result.scalar_one_or_none()
-        if not user:
-            return
-
-        conn_type = getattr(user, "connection_type", "full")
-
-        if conn_type == "full" and _savemod_service:
-            if user.savemod_enabled:
-                await _savemod_service.disable(user_id)
-            else:
-                await _savemod_service.enable(user_id)
-            await session.refresh(user)
-        else:
-            user.savemod_enabled = not user.savemod_enabled
-            await session.commit()
-
-    async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(UserSession).where(UserSession.bot_user_id == user_id)
-        )
-        user = result.scalar_one_or_none()
-
-        result_bot = await session.execute(
-            select(UserBot).where(UserBot.owner_id == user_id)
-        )
-        my_bots = result_bot.scalars().all()
-
-    my_chats = await _get_user_chats_list(user_id, callback.message.bot)
-
-    if user:
-        await safe_edit(
-            callback.message,
-            _build_profile_text(user_id, user, my_bots, my_chats),
-            get_profile_keyboard(user),
-        )
-
-
-@router.callback_query(F.data == "stop_tracker")
-async def callback_stop_tracker(callback: CallbackQuery):
-    user_id = callback.from_user.id
-    try:
-        await _tracker_service.stop(user_id)
-        await callback.answer("Трекер остановлен")
-
-        async with AsyncSessionLocal() as session:
-            result = await session.execute(
-                select(UserSession).where(UserSession.bot_user_id == user_id)
-            )
-            user = result.scalar_one_or_none()
-
-            result_bot = await session.execute(
-                select(UserBot).where(UserBot.owner_id == user_id)
-            )
-            my_bots = result_bot.scalars().all()
-
-        my_chats = await _get_user_chats_list(user_id, callback.message.bot)
-
-        if user:
-            await safe_edit(
-                callback.message,
-                _build_profile_text(user_id, user, my_bots, my_chats),
-                get_profile_keyboard(user),
-            )
-    except Exception as e:
-        await callback.answer(f"Ошибка: {e}", show_alert=True)
+def _build_profile_text(
+    user_id: int,
+    user: UserSession,
