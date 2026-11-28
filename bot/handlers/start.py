@@ -5,11 +5,13 @@ from aiogram.types import (
     Message,
     CallbackQuery,
     BusinessConnection,
+    BotCommand,
+    BotCommandScopeDefault,
 )
 from aiogram.methods.base import TelegramMethod
-from sqlalchemy import select
+from sqlalchemy import select, distinct
 
-from db.models import UserBot, UserSession
+from db.models import UserBot, UserSession, SavedMessage
 from db.session import AsyncSessionLocal
 from core import tasks
 
@@ -87,8 +89,6 @@ def _button_row(*buttons: str) -> str:
     return "<tg-button-row>" + "".join(buttons) + "</tg-button-row>"
 
 
-
-
 _session_manager = None
 _tracker_service = None
 _savemod_service = None
@@ -136,6 +136,17 @@ BUSINESS_TEXT = (
 )
 
 
+async def setup_bot_menu_commands(bot):
+    """Регистрирует встроенные команды для кнопки меню в Telegram."""
+    commands = [
+        BotCommand(command="start", description="Открыть профиль или меню"),
+        BotCommand(command="setforum", description="Привязать форум-группу"),
+        BotCommand(command="auth", description="Войти через аккаунт"),
+        BotCommand(command="help", description="Список команд"),
+    ]
+    await bot.set_my_commands(commands, scope=BotCommandScopeDefault())
+
+
 def setup_start_handlers(shared_session_manager, tracker_service, savemod_service, user_bot_service):
     global _session_manager, _tracker_service, _savemod_service, _user_bot_service
     _session_manager = shared_session_manager
@@ -155,7 +166,6 @@ def get_welcome_keyboard() -> list[str]:
             _rich_button("📖 Инструкция", url="https://teletype.in/@zakiiq/yJ1Gx4dEEV5", style="success"),
             _rich_button("🤖 Создать бота", callback_data="create_bot", style="success"),
         ),
-
     ]
 
 
@@ -204,7 +214,45 @@ def get_profile_keyboard(user: UserSession) -> list[str]:
 
 # ─────────────────────── ПРОФИЛЬ ─────────────────────────── #
 
-def _build_profile_text(user_id: int, user: UserSession, user_bots: list) -> str:
+async def _get_user_chats_list(user_id: int, bot) -> list[str]:
+    async with AsyncSessionLocal() as session:
+        res = await session.execute(
+            select(distinct(SavedMessage.chat_id)).where(
+                SavedMessage.owner_bot_id == user_id,
+                SavedMessage.chat_id.is_not(None),
+                SavedMessage.chat_id != user_id,
+            )
+        )
+        chat_ids = [cid for cid in res.scalars().all() if cid]
+
+    if not chat_ids:
+        return []
+
+    names = []
+    client = None
+    if _session_manager:
+        try:
+            client = await _session_manager.get_client(user_id)
+        except Exception:
+            client = None
+
+    for cid in chat_ids[:20]:
+        name = f"ID:{cid}"
+        try:
+            if getattr(_savemod_service, "get_entity_name", None) and client:
+                name = await _savemod_service.get_entity_name(client, cid)
+            else:
+                from core.business_savemod_service import get_service as get_biz_service
+                biz = get_biz_service()
+                name = await biz.get_entity_name(cid, bot=bot)
+        except Exception:
+            name = f"ID:{cid}"
+        names.append(f"• {name}")
+
+    return names
+
+
+def _build_profile_text(user_id: int, user: UserSession, user_bots: list, user_chats: list[str] | None = None) -> str:
     sm_status = "🟢 Включен" if user.savemod_enabled else "🔴 Выключен"
 
     bots_list_text = (
@@ -212,6 +260,9 @@ def _build_profile_text(user_id: int, user: UserSession, user_bots: list) -> str
         if user_bots
         else "<i>Нет созданных ботов</i>"
     )
+
+    chats = user_chats or []
+    chats_list_text = "\n".join(chats) if chats else "<i>Нет сохранённых чатов</i>"
 
     if getattr(user, "connection_type", "full") == "business":
         bc_status = "✅ Активно" if user.business_connection_id else "❌ Неактивно"
@@ -236,6 +287,9 @@ def _build_profile_text(user_id: int, user: UserSession, user_bots: list) -> str
         f"🆔 <b>ID:</b> <code>{user_id}</code>\n\n"
         f"{connection_info}\n\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
+        f"💬 <b>ТВОИ ЧАТЫ ({len(chats)})</b>\n\n"
+        f"{chats_list_text}\n\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
         f"🤖 <b>ТВОИ БОТЫ ({len(user_bots)})</b>\n\n"
         f"{bots_list_text}\n\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
@@ -245,7 +299,6 @@ def _build_profile_text(user_id: int, user: UserSession, user_bots: list) -> str
 
 async def safe_edit(message: Message, text: str, buttons=None, media=None):
     """Обновляет Rich Message, включая текст, кнопки и медиа."""
-
     html = text
 
     if buttons:
@@ -270,10 +323,10 @@ async def safe_edit(message: Message, text: str, buttons=None, media=None):
             message_id=message.message_id,
             rich_message=rich_message,
         ))
-
     except Exception as e:
         if "message is not modified" not in str(e).lower():
             print(f"[start] safe_edit error: {e}")
+
 
 # ─────────────────────── /start ─────────────────────────── #
 
@@ -293,16 +346,15 @@ async def start_command_handler(message: Message):
         my_bots = result_bot.scalars().all()
 
     if user and (user.business_connection_id or user.session_string):
-        # Профиль — обычный текст (здесь фото уже не нужно)
+        my_chats = await _get_user_chats_list(user_id, message.bot)
         await send_rich_message(
             message.bot,
             message.chat.id,
-            _build_profile_text(user_id, user, my_bots)
+            _build_profile_text(user_id, user, my_bots, my_chats)
             + "".join(get_profile_keyboard(user)),
         )
         return
 
-    # Главное меню — Rich Message: кнопки являются частью самого сообщения.
     photo = FSInputFile("Png/starttutor.png")
     welcome_html = (
         '<img src="tg://photo?id=start_cover"/>'
@@ -310,6 +362,18 @@ async def start_command_handler(message: Message):
         + "".join(get_welcome_keyboard())
     )
     await send_rich_message(message.bot, message.chat.id, welcome_html, media=photo)
+
+
+@router.message(Command("help"))
+async def help_command_handler(message: Message):
+    await message.answer(
+        "📌 <b>Список команд</b>\n\n"
+        "• /start — открыть профиль или главное меню\n"
+        "• /setforum — привязать форум-группу для удалённых сообщений\n"
+        "• /auth — авторизовать аккаунт через сессию\n"
+        "• /help — показать этот список",
+        parse_mode="HTML",
+    )
 
 
 @router.callback_query(F.data == "back_welcome")
@@ -329,6 +393,7 @@ async def callback_back_welcome(callback: CallbackQuery):
         get_welcome_keyboard(),
         media=photo,
     )
+
 
 @router.callback_query(F.data == "open_connect")
 async def callback_open_connect(callback: CallbackQuery):
@@ -511,10 +576,12 @@ async def callback_toggle_savemod(callback: CallbackQuery):
         )
         my_bots = result_bot.scalars().all()
 
+    my_chats = await _get_user_chats_list(user_id, callback.message.bot)
+
     if user:
         await safe_edit(
             callback.message,
-            _build_profile_text(user_id, user, my_bots),
+            _build_profile_text(user_id, user, my_bots, my_chats),
             get_profile_keyboard(user),
         )
 
@@ -537,10 +604,12 @@ async def callback_stop_tracker(callback: CallbackQuery):
             )
             my_bots = result_bot.scalars().all()
 
+        my_chats = await _get_user_chats_list(user_id, callback.message.bot)
+
         if user:
             await safe_edit(
                 callback.message,
-                _build_profile_text(user_id, user, my_bots),
+                _build_profile_text(user_id, user, my_bots, my_chats),
                 get_profile_keyboard(user),
             )
     except Exception as e:
