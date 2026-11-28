@@ -12,11 +12,19 @@ from db.models import UserForumTopic
 class ForumTopicManager:
     def __init__(self, bot: Bot):
         self.bot = bot
-        # Ключ: (owner_bot_id, scope) -> (forum_chat_id, message_thread_id)
-        self._cache: dict[tuple[int, str], tuple[int, int]] = {}
-        self._locks: dict[tuple[int, str], asyncio.Lock] = {}
+        # Для scope="admin": (owner_bot_id, "admin", 0) -> (forum_chat_id, message_thread_id)
+        # Для scope="user":  (owner_bot_id, "user", target_user_id) -> (forum_chat_id, message_thread_id)
+        self._cache: dict[tuple[int, str, int], tuple[int, int]] = {}
+        self._locks: dict[tuple[int, str, int], asyncio.Lock] = {}
 
-    def _get_lock(self, key: tuple[int, str]) -> asyncio.Lock:
+    @staticmethod
+    def _make_key(owner_bot_id: int, scope: str, target_user_id: int | None = None) -> tuple[int, str, int]:
+        if scope == "admin":
+            return (owner_bot_id, "admin", 0)
+        resolved_target = target_user_id if target_user_id else owner_bot_id
+        return (owner_bot_id, scope, resolved_target)
+
+    def _get_lock(self, key: tuple[int, str, int]) -> asyncio.Lock:
         lock = self._locks.get(key)
         if lock is None:
             lock = asyncio.Lock()
@@ -24,33 +32,35 @@ class ForumTopicManager:
         return lock
 
     @staticmethod
-    def build_topic_name(user_name: str, owner_bot_id: int) -> str:
+    def build_topic_name(user_name: str, entity_id: int) -> str:
         clean = (user_name or "").replace("\n", " ").strip()
-        id_part = f"ID: {owner_bot_id}"
-        if not clean or clean == f"ID:{owner_bot_id}":
+        id_part = f"ID: {entity_id}"
+        if not clean or clean == f"ID:{entity_id}":
             return id_part[:128]
-        if str(owner_bot_id) in clean:
+        if str(entity_id) in clean:
             return clean[:128]
         suffix = f" | {id_part}"
         return f"{clean[: 128 - len(suffix)]}{suffix}"
 
     @staticmethod
-    def build_user_card(user_name: str, owner_bot_id: int) -> str:
-        safe_name = escape((user_name or "").strip() or f"ID:{owner_bot_id}")
+    def build_user_card(user_name: str, entity_id: int) -> str:
+        safe_name = escape((user_name or "").strip() or f"ID:{entity_id}")
         return (
             f"👥 <b>Карточка Пользователя</b>\n\n"
             f"<blockquote>"
-            f"<b>Имя:</b> <a href=\"tg://user?id={owner_bot_id}\">{safe_name}</a>\n"
-            f"<b>ID:</b> <code>{owner_bot_id}</code>"
+            f"<b>Имя:</b> <a href=\"tg://user?id={entity_id}\">{safe_name}</a>\n"
+            f"<b>ID:</b> <code>{entity_id}</code>"
             f"</blockquote>"
         )
 
-    async def _get_from_db(self, owner_bot_id: int, scope: str) -> tuple[int, int] | None:
+    async def _get_from_db(self, key: tuple[int, str, int]) -> tuple[int, int] | None:
+        owner_bot_id, scope, db_target_id = key
         async with AsyncSessionLocal() as session:
             res = await session.execute(
                 select(UserForumTopic).where(
                     UserForumTopic.owner_bot_id == owner_bot_id,
                     UserForumTopic.scope == scope,
+                    UserForumTopic.target_user_id == db_target_id,
                 )
             )
             row = res.scalars().first()
@@ -60,23 +70,23 @@ class ForumTopicManager:
 
     async def _save_to_db(
         self,
-        owner_bot_id: int,
-        scope: str,
+        key: tuple[int, str, int],
         forum_chat_id: int,
         thread_id: int,
     ):
+        owner_bot_id, scope, db_target_id = key
         async with AsyncSessionLocal() as session:
             res = await session.execute(
                 select(UserForumTopic).where(
                     UserForumTopic.owner_bot_id == owner_bot_id,
                     UserForumTopic.scope == scope,
+                    UserForumTopic.target_user_id == db_target_id,
                 )
             )
             rows = res.scalars().all()
             if rows:
                 primary = rows[0]
                 primary.forum_chat_id = forum_chat_id
-                primary.target_user_id = owner_bot_id
                 primary.message_thread_id = thread_id
                 for extra in rows[1:]:
                     await session.delete(extra)
@@ -86,30 +96,34 @@ class ForumTopicManager:
                         owner_bot_id=owner_bot_id,
                         scope=scope,
                         forum_chat_id=forum_chat_id,
-                        target_user_id=owner_bot_id,
+                        target_user_id=db_target_id,
                         message_thread_id=thread_id,
                     )
                 )
             await session.commit()
 
-    async def _delete_from_db(self, owner_bot_id: int, scope: str):
+    async def _delete_from_db(self, key: tuple[int, str, int]):
+        owner_bot_id, scope, db_target_id = key
         async with AsyncSessionLocal() as session:
             await session.execute(
                 delete(UserForumTopic).where(
                     UserForumTopic.owner_bot_id == owner_bot_id,
                     UserForumTopic.scope == scope,
+                    UserForumTopic.target_user_id == db_target_id,
                 )
             )
             await session.commit()
 
     async def _create_topic_with_card(
         self,
-        owner_bot_id: int,
-        scope: str,
+        key: tuple[int, str, int],
         forum_chat_id: int,
         user_name: str,
     ) -> int:
-        topic_name = self.build_topic_name(user_name, owner_bot_id)
+        owner_bot_id, scope, db_target_id = key
+        card_entity_id = owner_bot_id if scope == "admin" else db_target_id
+
+        topic_name = self.build_topic_name(user_name, card_entity_id)
         topic = await self.bot.create_forum_topic(
             chat_id=forum_chat_id,
             name=topic_name,
@@ -121,7 +135,7 @@ class ForumTopicManager:
             card_msg = await self.bot.send_message(
                 chat_id=forum_chat_id,
                 message_thread_id=thread_id,
-                text=self.build_user_card(user_name, owner_bot_id),
+                text=self.build_user_card(user_name, card_entity_id),
                 parse_mode="HTML",
             )
             try:
@@ -135,8 +149,8 @@ class ForumTopicManager:
         except TelegramAPIError:
             pass
 
-        self._cache[(owner_bot_id, scope)] = (forum_chat_id, thread_id)
-        await self._save_to_db(owner_bot_id, scope, forum_chat_id, thread_id)
+        self._cache[key] = (forum_chat_id, thread_id)
+        await self._save_to_db(key, forum_chat_id, thread_id)
         return thread_id
 
     async def get_or_create_thread(
@@ -145,8 +159,9 @@ class ForumTopicManager:
         scope: str,
         forum_chat_id: int,
         user_name: str,
+        target_user_id: int | None = None,
     ) -> int:
-        key = (owner_bot_id, scope)
+        key = self._make_key(owner_bot_id, scope, target_user_id)
         cached = self._cache.get(key)
         if cached and cached[0] == forum_chat_id:
             return cached[1]
@@ -156,14 +171,13 @@ class ForumTopicManager:
             if cached and cached[0] == forum_chat_id:
                 return cached[1]
 
-            db_val = await self._get_from_db(owner_bot_id, scope)
+            db_val = await self._get_from_db(key)
             if db_val and db_val[0] == forum_chat_id:
                 self._cache[key] = db_val
                 return db_val[1]
 
             return await self._create_topic_with_card(
-                owner_bot_id=owner_bot_id,
-                scope=scope,
+                key=key,
                 forum_chat_id=forum_chat_id,
                 user_name=user_name,
             )
@@ -186,28 +200,28 @@ class ForumTopicManager:
         target_user_id: int | None = None,
     ):
         """
-        Отправляет сообщение/медиа в единый топик пользователя (owner_bot_id, scope).
-        Если топик был удалён — пересоздаёт с карточкой и повторяет отправку.
+        Отправляет сообщение/медиа в топик:
+        - при scope="admin": единый топик пользователя бота (owner_bot_id)
+        - при scope="user": отдельный топик собеседника (target_user_id) в форум-группе пользователя бота
         """
-        _ = target_user_id  # Сохранён для обратной совместимости вызовов.
+        key = self._make_key(owner_bot_id, scope, target_user_id)
         thread_id = await self.get_or_create_thread(
             owner_bot_id=owner_bot_id,
             scope=scope,
             forum_chat_id=forum_chat_id,
             user_name=user_name,
+            target_user_id=target_user_id,
         )
         try:
             return await send_fn(thread_id)
         except TelegramBadRequest as exc:
             if not self._is_topic_missing_error(exc):
                 raise
-            key = (owner_bot_id, scope)
             async with self._get_lock(key):
                 self._cache.pop(key, None)
-                await self._delete_from_db(owner_bot_id, scope)
+                await self._delete_from_db(key)
                 new_thread_id = await self._create_topic_with_card(
-                    owner_bot_id=owner_bot_id,
-                    scope=scope,
+                    key=key,
                     forum_chat_id=forum_chat_id,
                     user_name=user_name,
                 )
