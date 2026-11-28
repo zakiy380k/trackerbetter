@@ -5,21 +5,17 @@ from aiogram.types import (
     Message,
     CallbackQuery,
     BusinessConnection,
-    ChatMemberUpdated,
     BotCommand,
     BotCommandScopeDefault,
 )
 from aiogram.methods.base import TelegramMethod
-from sqlalchemy import select
+from sqlalchemy import select, distinct
 
-from db.models import UserBot, UserSession
+from db.models import UserBot, UserSession, UserForumTopic
 from db.session import AsyncSessionLocal
 from core import tasks
 
 router = Router()
-
-# Хранилище групп, где состоит бот: chat_id -> title
-_bot_groups: dict[int, str] = {}
 
 
 class SendRichMessage(TelegramMethod[Message]):
@@ -159,54 +155,6 @@ def setup_start_handlers(shared_session_manager, tracker_service, savemod_servic
     _user_bot_service = user_bot_service
 
 
-# ─────────────────── ОТСЛЕЖИВАНИЕ ГРУПП БОТА ─────────────────── #
-
-@router.my_chat_member()
-async def on_my_chat_member(event: ChatMemberUpdated):
-    """Обновляет список групп, в которых состоит бот."""
-    chat = event.chat
-    if chat.type not in ("group", "supergroup"):
-        return
-
-    new_status = event.new_chat_member.status
-    if new_status in ("member", "administrator", "creator"):
-        _bot_groups[chat.id] = chat.title or f"ID:{chat.id}"
-    elif new_status in ("left", "kicked"):
-        _bot_groups.pop(chat.id, None)
-
-
-async def _get_bot_groups_list(bot, user_id: int) -> list[str]:
-    """Возвращает актуальный список групп, где сейчас состоит бот."""
-    candidate_ids: set[int] = set(_bot_groups.keys())
-
-    async with AsyncSessionLocal() as session:
-        res = await session.execute(
-            select(UserSession.custom_forum_chat_id).where(
-                UserSession.bot_user_id == user_id,
-                UserSession.custom_forum_chat_id.is_not(None),
-            )
-        )
-        for cid in res.scalars().all():
-            if cid:
-                candidate_ids.add(int(cid))
-
-    result_lines: list[str] = []
-    for cid in list(candidate_ids)[:30]:
-        try:
-            member = await bot.get_chat_member(cid, bot.id)
-            if getattr(member, "status", None) in ("left", "kicked"):
-                _bot_groups.pop(cid, None)
-                continue
-            chat = await bot.get_chat(cid)
-            title = chat.title or _bot_groups.get(cid) or f"ID:{cid}"
-            _bot_groups[cid] = title
-            result_lines.append(f"• {title}")
-        except Exception:
-            continue
-
-    return result_lines
-
-
 # ─────────────────────── RICH MESSAGE BUTTONS ─────────────────────────── #
 
 def get_welcome_keyboard() -> list[str]:
@@ -264,13 +212,53 @@ def get_profile_keyboard(user: UserSession) -> list[str]:
     return buttons
 
 
+# ─────────────────────── АКТИВНЫЕ ГРУППЫ SAVEMOD ─────────────────────── #
+
+async def _get_active_savemod_groups(bot, user_id: int, user: UserSession) -> list[str]:
+    """Возвращает список активных групп SaveMod для пользователя."""
+    if not user or not user.savemod_enabled:
+        return []
+
+    group_ids: list[int] = []
+
+    if getattr(user, "custom_forum_enable", False) and getattr(user, "custom_forum_chat_id", None):
+        group_ids.append(int(user.custom_forum_chat_id))
+
+    async with AsyncSessionLocal() as session:
+        res = await session.execute(
+            select(distinct(UserForumTopic.forum_chat_id)).where(
+                UserForumTopic.owner_bot_id == user_id,
+                UserForumTopic.scope == "user",
+                UserForumTopic.forum_chat_id.is_not(None),
+            )
+        )
+        for cid in res.scalars().all():
+            if cid and int(cid) not in group_ids:
+                group_ids.append(int(cid))
+
+    if not group_ids:
+        return []
+
+    lines: list[str] = []
+    for cid in group_ids[:20]:
+        title = f"ID:{cid}"
+        try:
+            chat = await bot.get_chat(cid)
+            title = chat.title or chat.full_name or f"ID:{cid}"
+        except Exception:
+            title = f"ID:{cid}"
+        lines.append(f"• {title} (<code>{cid}</code>)")
+
+    return lines
+
+
 # ─────────────────────── ПРОФИЛЬ ─────────────────────────── #
 
 def _build_profile_text(
     user_id: int,
     user: UserSession,
     user_bots: list,
-    bot_groups: list[str] | None = None,
+    active_savemod_groups: list[str] | None = None,
 ) -> str:
     sm_status = "🟢 Включен" if user.savemod_enabled else "🔴 Выключен"
 
@@ -280,8 +268,12 @@ def _build_profile_text(
         else "<i>Нет созданных ботов</i>"
     )
 
-    groups = bot_groups or []
-    groups_list_text = "\n".join(groups) if groups else "<i>Бот не состоит в группах</i>"
+    groups = active_savemod_groups or []
+    groups_list_text = (
+        "\n".join(groups)
+        if groups
+        else "<i>Нет активных групп SaveMod</i>"
+    )
 
     if getattr(user, "connection_type", "full") == "business":
         bc_status = "✅ Активно" if user.business_connection_id else "❌ Неактивно"
@@ -306,7 +298,7 @@ def _build_profile_text(
         f"🆔 <b>ID:</b> <code>{user_id}</code>\n\n"
         f"{connection_info}\n\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
-        f"👥 <b>ГРУППЫ БОТА ({len(groups)})</b>\n\n"
+        f"📁 <b>АКТИВНЫЕ ГРУППЫ SAVEMOD ({len(groups)})</b>\n\n"
         f"{groups_list_text}\n\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
         f"🤖 <b>ТВОИ БОТЫ ({len(user_bots)})</b>\n\n"
@@ -365,11 +357,11 @@ async def start_command_handler(message: Message):
         my_bots = result_bot.scalars().all()
 
     if user and (user.business_connection_id or user.session_string):
-        groups = await _get_bot_groups_list(message.bot, user_id)
+        active_groups = await _get_active_savemod_groups(message.bot, user_id, user)
         await send_rich_message(
             message.bot,
             message.chat.id,
-            _build_profile_text(user_id, user, my_bots, groups)
+            _build_profile_text(user_id, user, my_bots, active_groups)
             + "".join(get_profile_keyboard(user)),
         )
         return
@@ -595,12 +587,11 @@ async def callback_toggle_savemod(callback: CallbackQuery):
         )
         my_bots = result_bot.scalars().all()
 
-    groups = await _get_bot_groups_list(callback.message.bot, user_id)
-
     if user:
+        active_groups = await _get_active_savemod_groups(callback.message.bot, user_id, user)
         await safe_edit(
             callback.message,
-            _build_profile_text(user_id, user, my_bots, groups),
+            _build_profile_text(user_id, user, my_bots, active_groups),
             get_profile_keyboard(user),
         )
 
@@ -623,12 +614,11 @@ async def callback_stop_tracker(callback: CallbackQuery):
             )
             my_bots = result_bot.scalars().all()
 
-        groups = await _get_bot_groups_list(callback.message.bot, user_id)
-
         if user:
+            active_groups = await _get_active_savemod_groups(callback.message.bot, user_id, user)
             await safe_edit(
                 callback.message,
-                _build_profile_text(user_id, user, my_bots, groups),
+                _build_profile_text(user_id, user, my_bots, active_groups),
                 get_profile_keyboard(user),
             )
     except Exception as e:
