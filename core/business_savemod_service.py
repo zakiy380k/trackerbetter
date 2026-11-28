@@ -104,7 +104,6 @@ class BusinessSaveModService:
     # ─────────────────── МЕДИА ИЗ ОТВЕТА ВЛАДЕЛЬЦА ─────────────────── #
 
     async def _reply_media_notice(self, bot, owner_id, text, *, failed=False):
-        # Не печатаем ответы API целиком: они могут содержать адрес файла или токен.
         if failed:
             logger.warning('[ReplyMedia] %s', text)
         if not self._reply_media_diagnostics:
@@ -776,8 +775,8 @@ class BusinessSaveModService:
         info_text: str,
         active_bot: Bot,
     ):
-        target_id = saved.sender_id or saved.chat_id or owner_id
-        topic_user_name = await self.get_entity_name(target_id, bot=active_bot)
+        peer_id = saved.chat_id if (saved.chat_id and saved.chat_id != owner_id) else (saved.sender_id or owner_id)
+        topic_user_name = await self.get_entity_name(peer_id, bot=active_bot)
 
         async def _send(thread_id: int):
             if not saved.file_id:
@@ -836,14 +835,17 @@ class BusinessSaveModService:
                 forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
             )
 
-        await self.topics.send_to_topic(
-            owner_bot_id=owner_id,
-            scope="user",
-            forum_chat_id=forum_chat_id,
-            target_user_id=target_id,
-            user_name=topic_user_name,
-            send_fn=_send,
-        )
+        try:
+            await self.topics.send_to_topic(
+                owner_bot_id=owner_id,
+                scope="user",
+                forum_chat_id=forum_chat_id,
+                target_user_id=peer_id,
+                user_name=topic_user_name,
+                send_fn=_send,
+            )
+        except Exception as e:
+            print(f"[BusinessSaveMod] Ошибка отправки в пользовательский форум {forum_chat_id}: {e}")
 
 
 # ─────────────────── ГЛОБАЛЬНЫЙ ЭКЗЕМПЛЯР ─────────────────── #
