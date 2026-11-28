@@ -215,7 +215,9 @@ def get_profile_keyboard(user: UserSession) -> list[str]:
 # ─────────────────────── АКТИВНЫЕ ГРУППЫ SAVEMOD ─────────────────────── #
 
 async def _get_active_savemod_groups(bot, user_id: int, user: UserSession) -> list[str]:
-    """Возвращает список активных групп SaveMod для пользователя."""
+    """Возвращает список активных групп SaveMod для пользователя с кликабельными ссылками."""
+    import html as html_lib
+
     if not user or not user.savemod_enabled:
         return []
 
@@ -242,12 +244,29 @@ async def _get_active_savemod_groups(bot, user_id: int, user: UserSession) -> li
     lines: list[str] = []
     for cid in group_ids[:20]:
         title = f"ID:{cid}"
+        link: str | None = None
         try:
             chat = await bot.get_chat(cid)
             title = chat.title or chat.full_name or f"ID:{cid}"
+            if getattr(chat, "username", None):
+                link = f"https://t.me/{chat.username}"
+            elif getattr(chat, "invite_link", None):
+                link = chat.invite_link
+            else:
+                try:
+                    invite = await bot.create_chat_invite_link(cid, member_limit=1)
+                    link = invite.invite_link
+                except Exception:
+                    link = None
         except Exception:
             title = f"ID:{cid}"
-        lines.append(f"• {title} (<code>{cid}</code>)")
+
+        safe_title = html_lib.escape(title)
+        if link:
+            safe_link = html_lib.escape(link, quote=True)
+            lines.append(f'• <a href="{safe_link}">{safe_title}</a> (<code>{cid}</code>)')
+        else:
+            lines.append(f"• {safe_title} (<code>{cid}</code>)")
 
     return lines
 
