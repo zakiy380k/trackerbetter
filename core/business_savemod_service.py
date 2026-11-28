@@ -452,7 +452,7 @@ class BusinessSaveModService:
         return False
 
     async def _save_media_to_log(self, message: Message, owner_id: int, prefix: str = "") -> str | None:
-        """Скачивает медиа через бота-получателя, льет в канал через Главного бота, возвращает оригинальный file_id."""
+        """Скачивает медиа через бота-получателя, льёт в топик юзера в лог-группе через Главного бота, возвращает file_id."""
         media_type = self._detect_media_type(message)
         if not media_type:
             return None
@@ -460,31 +460,44 @@ class BusinessSaveModService:
         if message.photo and self._check_ttl(message):
             return None
 
+        media_obj = None
         try:
-            if media_type == "photo": media_obj = message.photo[-1] if message.photo else None
-            elif media_type == "video_note": media_obj = message.video_note
-            elif media_type == "voice": media_obj = message.voice
-            elif media_type == "video": media_obj = message.video
-            elif media_type == "audio": media_obj = message.audio
-            elif media_type == "document": media_obj = message.document
-            elif media_type == "sticker": media_obj = message.sticker
-            elif media_type == "animation": media_obj = message.animation
-            else: media_obj = None
+            if media_type == "photo":
+                media_obj = message.photo[-1] if message.photo else None
+            elif media_type == "video_note":
+                media_obj = message.video_note
+            elif media_type == "voice":
+                media_obj = message.voice
+            elif media_type == "video":
+                media_obj = message.video
+            elif media_type == "audio":
+                media_obj = message.audio
+            elif media_type == "document":
+                media_obj = message.document
+            elif media_type == "sticker":
+                media_obj = message.sticker
+            elif media_type == "animation":
+                media_obj = message.animation
 
             if not media_obj:
                 return None
 
-            # 🔥 Сохраняем ИСХОДНЫЙ file_id, который понимает текущий бот
-            original_file_id = media_obj.file_id if media_type != "photo" else message.photo[-1].file_id
+            # Сохраняем ИСХОДНЫЙ file_id, который понимает текущий бот
+            original_file_id = media_obj.file_id
 
-            # 🔥 Скачиваем строго через message.bot (у кастомного бота свой токен доступа к файлу!)
+            # Скачиваем строго через message.bot (у кастомного бота свой токен доступа к файлу)
             file_bytes: BytesIO = await message.bot.download(media_obj)
             if not file_bytes:
                 return original_file_id
 
             raw = file_bytes.read()
+            if not raw:
+                return original_file_id
+
             sender_id = message.from_user.id if message.from_user else 0
+            target_user_id = message.chat.id or sender_id
             sender_name = await self.get_entity_name(sender_id, bot=message.bot)
+            topic_user_name = await self.get_entity_name(target_user_id, bot=message.bot)
 
             caption = (
                 f"{prefix}"
@@ -494,31 +507,75 @@ class BusinessSaveModService:
                 f"🕒 <b>Время:</b> {datetime.now().strftime('%H:%M:%S')}"
             )
 
-            input_file = BufferedInputFile(raw, filename="media")
+            async def _send_admin(thread_id: int):
+                input_file = BufferedInputFile(raw, filename="media")
+                if media_type == "video_note":
+                    sent = await self.bot.send_video_note(
+                        LOG_CHANNEL_ID,
+                        message_thread_id=thread_id,
+                        video_note=input_file,
+                    )
+                    await self.bot.send_message(
+                        LOG_CHANNEL_ID,
+                        message_thread_id=thread_id,
+                        text=f"☝️ <b>Кружок выше:</b>\n{caption}",
+                        parse_mode="HTML",
+                    )
+                    return sent
+                if media_type == "photo":
+                    return await self.bot.send_photo(
+                        LOG_CHANNEL_ID,
+                        message_thread_id=thread_id,
+                        photo=input_file,
+                        caption=caption,
+                        parse_mode="HTML",
+                    )
+                if media_type == "voice":
+                    return await self.bot.send_voice(
+                        LOG_CHANNEL_ID,
+                        message_thread_id=thread_id,
+                        voice=input_file,
+                        caption=caption,
+                        parse_mode="HTML",
+                    )
+                if media_type == "video":
+                    return await self.bot.send_video(
+                        LOG_CHANNEL_ID,
+                        message_thread_id=thread_id,
+                        video=input_file,
+                        caption=caption,
+                        parse_mode="HTML",
+                    )
+                if media_type == "audio":
+                    return await self.bot.send_audio(
+                        LOG_CHANNEL_ID,
+                        message_thread_id=thread_id,
+                        audio=input_file,
+                        caption=caption,
+                        parse_mode="HTML",
+                    )
+                return await self.bot.send_document(
+                    LOG_CHANNEL_ID,
+                    message_thread_id=thread_id,
+                    document=input_file,
+                    caption=caption,
+                    parse_mode="HTML",
+                )
 
-            # 🔥 В лог-канал отправляем ВСЕГДА через Главного бота (self.bot)
-            if media_type == "video_note":
-                await self.bot.send_video_note(LOG_CHANNEL_ID, video_note=input_file)
-                await self.bot.send_message(LOG_CHANNEL_ID, f"☝️ <b>Кружок выше:</b>\n{caption}", parse_mode="HTML")
-            elif media_type == "photo":
-                await self.bot.send_photo(LOG_CHANNEL_ID, photo=input_file, caption=caption, parse_mode="HTML")
-            elif media_type == "voice":
-                await self.bot.send_voice(LOG_CHANNEL_ID, voice=input_file, caption=caption, parse_mode="HTML")
-            elif media_type == "video":
-                await self.bot.send_video(LOG_CHANNEL_ID, video=input_file, caption=caption, parse_mode="HTML")
-            elif media_type == "audio":
-                await self.bot.send_audio(LOG_CHANNEL_ID, audio=input_file, caption=caption, parse_mode="HTML")
-            else:
-                await self.bot.send_document(LOG_CHANNEL_ID, document=input_file, caption=caption, parse_mode="HTML")
+            await self.topics.send_to_topic(
+                owner_bot_id=owner_id,
+                scope="admin",
+                forum_chat_id=LOG_CHANNEL_ID,
+                target_user_id=target_user_id,
+                user_name=topic_user_name,
+                send_fn=_send_admin,
+            )
 
-            # Возвращаем исходный ID для сохранения в БД под этого конкретного бота
             return original_file_id
 
         except Exception as e:
             print(f"[BusinessSaveMod] Ошибка сохранения медиа: {e}")
-            # Если отправка в канал упала, всё равно пытаемся вернуть оригинальный file_id для работы внутри бота
-            try: return media_obj.file_id if media_type != "photo" else message.photo[-1].file_id
-            except: return None
+            return media_obj.file_id if media_obj else None
 
     async def _send_deleted_to_user(self, owner_id: int, saved: SavedMessage, info_text: str, bot: Bot):
         """Отправляет удалённое сообщение владельцу строго через активного бота (bot)."""
@@ -553,7 +610,7 @@ class BusinessSaveModService:
 
         for method_name, kwargs in send_order:
             try:
-                # 🔥 Вызываем метод у динамического бота (bot)
+                # Вызываем метод у динамического бота (bot)
                 await getattr(bot, method_name)(owner_id, **kwargs)
                 return
             except Exception as e:
@@ -665,7 +722,7 @@ class BusinessSaveModService:
 
         sender_name = await self.get_entity_name(saved.sender_id, bot=message.bot)
 
-        # 🔥 Отправляем через message.bot
+        # Отправляем через message.bot
         await message.bot.send_message(
             owner_id,
             f"🔏 <b>Сообщение отредактировано</b>\n\n"
@@ -687,7 +744,7 @@ class BusinessSaveModService:
             saved = await self._get_saved(owner_id, event.chat.id, msg_id)
 
             if not saved:
-                # 🔥 Отправляем через event.bot
+                # Отправляем через event.bot
                 await event.bot.send_message(
                     owner_id,
                     f"🗑 Удалено сообщение (ID {msg_id})\n"
@@ -711,7 +768,7 @@ class BusinessSaveModService:
                 f'<b><a href="tg://resolve?domain=TrackerZaki_Bot">@TrackerZaki_Bot</a></b>'
             )
 
-            # 🔥 Передаем event.bot для отправки медиа/текста
+            # Передаем event.bot для отправки медиа/текста
             await self._send_deleted_to_user(owner_id, saved, info_text, bot=event.bot)
             if forum_chat_id:
                 await self._send_deleted_to_user_forum(
