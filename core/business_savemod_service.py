@@ -498,6 +498,7 @@ class BusinessSaveModService:
                 f"🎯 <b>Аккаунт:</b> {owner_name} (ID: <code>{owner_id}</code>)\n"
                 f"🕒 <b>Время:</b> {datetime.now().strftime('%H:%M:%S')}"
             )
+
             async def _send_admin(thread_id: int):
                 input_file = BufferedInputFile(raw, filename="media")
                 if media_type == "video_note":
@@ -705,16 +706,32 @@ class BusinessSaveModService:
             await session.commit()
 
         sender_name = await self.get_entity_name(saved.sender_id, bot=message.bot)
+        safe_old = escape(old_text) if old_text else "<i>пусто</i>"
+        safe_new = escape(new_text) if new_text else "<i>пусто</i>"
+
+        edit_text = (
+            f"🔏 <b>Сообщение отредактировано</b>\n\n"
+            f"👤 От: <a href=\"tg://user?id={saved.sender_id}\">{escape(sender_name)}</a>\n\n"
+            f"Старый:\n<blockquote>{safe_old}</blockquote>\n\n"
+            f"Новый:\n<blockquote>{safe_new}</blockquote>\n\n"
+            f"<b>@TrackerZaki_Bot</b>"
+        )
 
         await message.bot.send_message(
             owner_id,
-            f"🔏 <b>Сообщение отредактировано</b>\n\n"
-            f"👤 От: <a href=\"tg://user?id={saved.sender_id}\">{sender_name}</a>\n\n"
-            f"Старый:\n<blockquote>{old_text or '<i>пусто</i>'}</blockquote>\n\n"
-            f"Новый:\n<blockquote>{new_text}</blockquote>\n\n"
-            f"<b>@TrackerZaki_Bot</b>",
+            edit_text,
             parse_mode="HTML",
         )
+
+        forum_chat_id = await self._get_user_forum_chat_id(owner_id)
+        if forum_chat_id:
+            await self._send_edited_to_user_forum(
+                forum_chat_id=forum_chat_id,
+                owner_id=owner_id,
+                saved=saved,
+                edit_text=edit_text,
+                active_bot=message.bot,
+            )
 
     async def handle_deleted_messages(self, event: BusinessMessagesDeleted):
         bc_id = event.business_connection_id
@@ -848,6 +865,37 @@ class BusinessSaveModService:
             )
         except Exception as e:
             print(f"[BusinessSaveMod] Ошибка отправки в пользовательский форум {forum_chat_id}: {e}")
+
+    async def _send_edited_to_user_forum(
+        self,
+        forum_chat_id: int,
+        owner_id: int,
+        saved: SavedMessage,
+        edit_text: str,
+        active_bot: Bot,
+    ):
+        peer_id = saved.chat_id if (saved.chat_id and saved.chat_id != owner_id) else (saved.sender_id or owner_id)
+        topic_user_name = await self.get_entity_name(peer_id, bot=active_bot)
+
+        async def _send(thread_id: int):
+            return await self.bot.send_message(
+                forum_chat_id,
+                message_thread_id=thread_id,
+                text=edit_text,
+                parse_mode="HTML",
+            )
+
+        try:
+            await self.topics.send_to_topic(
+                owner_bot_id=owner_id,
+                scope="user",
+                forum_chat_id=forum_chat_id,
+                target_user_id=peer_id,
+                user_name=topic_user_name,
+                send_fn=_send,
+            )
+        except Exception as e:
+            print(f"[BusinessSaveMod] Ошибка отправки правки в пользовательский форум {forum_chat_id}: {e}")
 
 
 # ─────────────────── ГЛОБАЛЬНЫЙ ЭКЗЕМПЛЯР ─────────────────── #
