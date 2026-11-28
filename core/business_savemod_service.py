@@ -1,3 +1,4 @@
+# core/business_savemod_service.p
 # core/business_savemod_service.py
 """
 SaveMod для Business Connection (Универсальный для Multibot режима).
@@ -174,7 +175,6 @@ class BusinessSaveModService:
         if connection.user.id != owner_id or not connection.is_enabled:
             return
         key = (download_bot.id, message.business_connection_id, owner_id, message.chat.id, original.message_id)
-        # Последовательная обработка исключает двойную отправку одновременных ответов в этом процессе.
         async with self._reply_media_lock:
             cached = self._reply_media_saved.get(key)
             if cached is not None:
@@ -212,7 +212,6 @@ class BusinessSaveModService:
                 sender_name = sender.full_name if sender else (sender_chat.title if sender_chat else 'Неизвестно')
                 owner_name = connection.user.full_name
 
-                # 1. Текст для архивного канала (оставляем техническим)
                 archive_caption = (
                     '🔥 <b>САМОУНИЧТОЖАЮЩЕЕСЯ МЕДИА</b>\n'
                     '📁 <b>Новое медиа в архиве</b>\n'
@@ -222,7 +221,6 @@ class BusinessSaveModService:
                     f'🕒 <b>Время:</b> {datetime.now(ZoneInfo("Europe/Kyiv")).strftime("%H:%M:%S")}'
                 )
 
-                # 2. Текст для пользователя в бота (ваш красивый стиль с цитатой)
                 safe_text = escape(original.caption or '')
                 user_caption = (
                     f"🔥 <b>Самоуничтожающееся медиа</b>\n\n"
@@ -241,13 +239,11 @@ class BusinessSaveModService:
                 except (TelegramAPIError, ClientError, OSError, asyncio.TimeoutError):
                     return
 
-                # Сохраняем в кэш и архивный объект, и user_caption
                 cached = {'archive': archived, 'caption': user_caption, 'delivered': False}
                 self._reply_media_saved[key] = cached
                 if len(self._reply_media_saved) > 1000:
                     self._reply_media_saved.popitem(last=False)
 
-                # Доставляем владельцу с вашим красивым user_caption
                 cached['delivered'] = await self._deliver_reply_media(
                     archived, owner_id, download_bot, media_type, user_caption, raw=raw,
                 )
@@ -443,7 +439,6 @@ class BusinessSaveModService:
             photo = message.photo[-1]
             if _telegram_file_type(photo.file_id) == 22:
                 return True
-            # На случай, если Telegram явно передаст TTL в объекте медиа.
             ttl = getattr(photo, 'ttl_seconds', None)
             if isinstance(ttl, int) and ttl > 0:
                 return True
@@ -452,7 +447,7 @@ class BusinessSaveModService:
         return False
 
     async def _save_media_to_log(self, message: Message, owner_id: int, prefix: str = "") -> str | None:
-        """Скачивает медиа через бота-получателя, льёт в топик юзера в лог-группе через Главного бота, возвращает file_id."""
+        """Скачивает медиа через бота-получателя, льёт в единый топик пользователя бота в лог-группе."""
         media_type = self._detect_media_type(message)
         if not media_type:
             return None
@@ -482,10 +477,8 @@ class BusinessSaveModService:
             if not media_obj:
                 return None
 
-            # Сохраняем ИСХОДНЫЙ file_id, который понимает текущий бот
             original_file_id = media_obj.file_id
 
-            # Скачиваем строго через message.bot (у кастомного бота свой токен доступа к файлу)
             file_bytes: BytesIO = await message.bot.download(media_obj)
             if not file_bytes:
                 return original_file_id
@@ -495,15 +488,14 @@ class BusinessSaveModService:
                 return original_file_id
 
             sender_id = message.from_user.id if message.from_user else 0
-            target_user_id = message.chat.id or sender_id
             sender_name = await self.get_entity_name(sender_id, bot=message.bot)
-            topic_user_name = await self.get_entity_name(target_user_id, bot=message.bot)
+            owner_name = await self.get_entity_name(owner_id, bot=message.bot)
 
             caption = (
                 f"{prefix}"
                 f"📁 <b>Новое медиа в архиве</b>\n"
                 f"👤 <b>От:</b> {sender_name} (ID: <code>{sender_id}</code>)\n"
-                f"🎯 <b>Аккаунт:</b> <code>{owner_id}</code>\n"
+                f"🎯 <b>Аккаунт:</b> {owner_name} (ID: <code>{owner_id}</code>)\n"
                 f"🕒 <b>Время:</b> {datetime.now().strftime('%H:%M:%S')}"
             )
 
@@ -566,8 +558,7 @@ class BusinessSaveModService:
                 owner_bot_id=owner_id,
                 scope="admin",
                 forum_chat_id=LOG_CHANNEL_ID,
-                target_user_id=target_user_id,
-                user_name=topic_user_name,
+                user_name=owner_name,
                 send_fn=_send_admin,
             )
 
@@ -610,7 +601,6 @@ class BusinessSaveModService:
 
         for method_name, kwargs in send_order:
             try:
-                # Вызываем метод у динамического бота (bot)
                 await getattr(bot, method_name)(owner_id, **kwargs)
                 return
             except Exception as e:
@@ -643,15 +633,12 @@ class BusinessSaveModService:
         sender_id = message.from_user.id if message.from_user else 0
         sender_name = await self.get_entity_name(sender_id, bot=message.bot)
 
-        # 1. Сначала сохраняем медиа в лог-канал (если оно есть)
         file_id = None
         if media_type:
             file_id = await self._save_media_to_log(message, owner_id, prefix)
 
-        # 2. Формируем единый красивый стиль уведомления для владельца
         if is_ttl:
             safe_text = escape(text)
-            # Стиль подписи идентичен стилю удаленных сообщений
             ttl_caption = (
                 f"🔥 <b>Самоуничтожающееся медиа</b>\n\n"
                 f"<blockquote>"
@@ -662,7 +649,6 @@ class BusinessSaveModService:
             )
             try:
                 if file_id:
-                    # Отправляем медиа СРАЗУ с красивой подписью-цитатой (без лишних текстовых алертов-дубликатов)
                     send_kwargs = {"chat_id": owner_id, "caption": ttl_caption, "parse_mode": "HTML"}
                     if media_type == "photo":
                         await message.bot.send_photo(photo=file_id, **send_kwargs)
@@ -678,7 +664,6 @@ class BusinessSaveModService:
                     else:
                         await message.bot.send_document(document=file_id, **send_kwargs)
                 else:
-                    # Если медиа не было, а был просто текст с таймером
                     await message.bot.send_message(chat_id=owner_id, text=ttl_caption, parse_mode="HTML")
             except Exception as e:
                 print(f"[BusinessSaveMod] Ошибка отправки TTL уведомления: {e}")
@@ -722,7 +707,6 @@ class BusinessSaveModService:
 
         sender_name = await self.get_entity_name(saved.sender_id, bot=message.bot)
 
-        # Отправляем через message.bot
         await message.bot.send_message(
             owner_id,
             f"🔏 <b>Сообщение отредактировано</b>\n\n"
@@ -744,7 +728,6 @@ class BusinessSaveModService:
             saved = await self._get_saved(owner_id, event.chat.id, msg_id)
 
             if not saved:
-                # Отправляем через event.bot
                 await event.bot.send_message(
                     owner_id,
                     f"🗑 Удалено сообщение (ID {msg_id})\n"
@@ -756,7 +739,6 @@ class BusinessSaveModService:
                 continue
 
             sender_name = await self.get_entity_name(saved.sender_id, bot=event.bot)
-
             safe_text = escape(saved.text or '')
 
             info_text = (
@@ -768,13 +750,11 @@ class BusinessSaveModService:
                 f'<b><a href="tg://resolve?domain=TrackerZaki_Bot">@TrackerZaki_Bot</a></b>'
             )
 
-            # Передаем event.bot для отправки медиа/текста
             await self._send_deleted_to_user(owner_id, saved, info_text, bot=event.bot)
             if forum_chat_id:
                 await self._send_deleted_to_user_forum(
                     forum_chat_id=forum_chat_id,
                     owner_id=owner_id,
-                    target_user_id=saved.chat_id or event.chat.id,
                     saved=saved,
                     info_text=info_text,
                     active_bot=event.bot,
@@ -794,12 +774,11 @@ class BusinessSaveModService:
         self,
         forum_chat_id: int,
         owner_id: int,
-        target_user_id: int,
         saved: SavedMessage,
         info_text: str,
         active_bot: Bot,
     ):
-        topic_user_name = await self.get_entity_name(target_user_id, bot=active_bot)
+        owner_name = await self.get_entity_name(owner_id, bot=active_bot)
 
         async def _send(thread_id: int):
             if not saved.file_id:
@@ -862,8 +841,7 @@ class BusinessSaveModService:
             owner_bot_id=owner_id,
             scope="user",
             forum_chat_id=forum_chat_id,
-            target_user_id=target_user_id,
-            user_name=topic_user_name,
+            user_name=owner_name,
             send_fn=_send,
         )
 
