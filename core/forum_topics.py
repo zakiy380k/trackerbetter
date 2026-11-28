@@ -1,5 +1,6 @@
 # core/forum_topics.py
 import asyncio
+import logging
 from html import escape
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramAPIError
@@ -7,6 +8,8 @@ from sqlalchemy import select, delete
 
 from db.session import AsyncSessionLocal
 from db.models import UserForumTopic
+
+logger = logging.getLogger(__name__)
 
 
 class ForumTopicManager:
@@ -144,10 +147,10 @@ class ForumTopicManager:
                     message_id=card_msg.message_id,
                     disable_notification=True,
                 )
-            except TelegramAPIError:
-                pass
-        except TelegramAPIError:
-            pass
+            except TelegramAPIError as e:
+                logger.warning("[ForumTopicManager] Не удалось закрепить карточку в chat=%s thread=%s: %s", forum_chat_id, thread_id, e)
+        except TelegramAPIError as e:
+            logger.warning("[ForumTopicManager] Не удалось отправить карточку в chat=%s thread=%s: %s", forum_chat_id, thread_id, e)
 
         self._cache[key] = (forum_chat_id, thread_id)
         await self._save_to_db(key, forum_chat_id, thread_id)
