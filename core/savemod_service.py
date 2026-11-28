@@ -470,8 +470,8 @@ class SaveModService:
         return None
 
     async def _send_deleted_to_user_forum(self, forum_chat_id: int, owner_id: int, client, saved, info_text: str):
-        target_id = saved.sender_id or saved.chat_id or owner_id
-        topic_user_name = await self.get_entity_name(client, target_id)
+        peer_id = saved.chat_id if (saved.chat_id and saved.chat_id != owner_id) else (saved.sender_id or owner_id)
+        topic_user_name = await self.get_entity_name(client, peer_id)
 
         async def _send(thread_id: int):
             if not saved.file_id:
@@ -520,11 +520,14 @@ class SaveModService:
                 forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
             )
 
-        await self.topics.send_to_topic(
-            owner_bot_id=owner_id,
-            scope="user",
-            forum_chat_id=forum_chat_id,
-            target_user_id=target_id,
-            user_name=topic_user_name,
-            send_fn=_send,
-        )
+        try:
+            await self.topics.send_to_topic(
+                owner_bot_id=owner_id,
+                scope="user",
+                forum_chat_id=forum_chat_id,
+                target_user_id=peer_id,
+                user_name=topic_user_name,
+                send_fn=_send,
+            )
+        except Exception as e:
+            print(f"[SaveMod] Ошибка отправки в пользовательский форум {forum_chat_id}: {e}")
