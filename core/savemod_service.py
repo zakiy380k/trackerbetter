@@ -196,76 +196,20 @@ class SaveModService:
         if not event.is_private:
             return
         msg_id = event.id
+        chat_id = getattr(event, "chat_id", None)
 
         async with AsyncSessionLocal() as session:
             filters = [
                 SavedMessage.owner_bot_id == owner_id,
                 SavedMessage.message_id == msg_id,
             ]
-            if getattr(event, "chat_id", None):
-                filters.append(SavedMessage.chat_id == event.chat_id)
+            if chat_id is not None:
+                filters.append(SavedMessage.chat_id == chat_id)
 
             result = await session.execute(
                 select(SavedMessage).where(*filters)
             )
             msg = result.scalars().first()
-
-            if not msg or msg.text == event.text:
-                return
-
-            old_text = msg.text
-            new_text = event.text
-            msg.text = new_text
-            await session.commit()
-
-            sender_name = await self.get_entity_name(client, msg.sender_id)
-            info_text = (
-                f"🔏 <b><a href=\"tg://user?id={msg.sender_id}\">{sender_name}</a></b> изменил сообщение.\n\n"
-                f"Старый текст\n"
-                f"<blockquote>{old_text or 'Нет текста'}</blockquote>\n"
-                f"Новый текст\n"
-                f"<blockquote>{new_text or 'Нет текста'}</blockquote>\n"
-                f"<b>@TrackerZaki_Bot</b>"
-            )
-
-            try:
-                if msg.file_id:
-                    try:
-                        await self.bot.send_document(chat_id=owner_id, document=msg.file_id)
-                    except Exception as e:
-                        err_msg = str(e)
-                        if "type Photo as Document" in err_msg:
-                            await self.bot.send_photo(chat_id=owner_id, photo=msg.file_id)
-                        elif "type VideoNote as Document" in err_msg:
-                            await self.bot.send_video_note(chat_id=owner_id, video_note=msg.file_id)
-                            await self.bot.send_message(chat_id=owner_id, text=info_text, parse_mode="HTML")
-                            return
-                        elif "type Voice as Document" in err_msg:
-                            await self.bot.send_voice(chat_id=owner_id, voice=msg.file_id)
-                        else:
-                            print(f"Ошибка при попытке отправить медиа в on_edit: {e}")
-
-                await self.bot.send_message(chat_id=owner_id, text=info_text, parse_mode="HTML")
-
-                forum_chat_id = await self._get_user_forum_chat_id(owner_id)
-                if forum_chat_id:
-                    await self._send_edited_to_user_forum(forum_chat_id, owner_id, client, msg, info_text)
-            except Exception as e:
-                print(f"❌ Не удалось отправить отредактированное медиа: {e}")
-
-    async def on_edit(self, event, client, owner_id):
-        if not event.is_private:
-            return
-        msg_id = event.id
-
-        async with AsyncSessionLocal() as session:
-            result = await session.execute(
-                select(SavedMessage).where(
-                    SavedMessage.owner_bot_id == owner_id,
-                    SavedMessage.message_id == msg_id,
-                )
-            )
-            msg = result.scalar_one_or_none()
 
             if not msg or msg.text == event.text:
                 return
