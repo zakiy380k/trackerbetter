@@ -237,6 +237,10 @@ class SaveModService:
                             print(f"Ошибка при попытке отправить медиа в on_edit: {e}")
 
                 await self.bot.send_message(chat_id=owner_id, text=info_text, parse_mode="HTML")
+
+                forum_chat_id = await self._get_user_forum_chat_id(owner_id)
+                if forum_chat_id:
+                    await self._send_edited_to_user_forum(forum_chat_id, owner_id, client, msg, info_text)
             except Exception as e:
                 print(f"❌ Не удалось отправить отредактированное медиа: {e}")
 
@@ -531,3 +535,29 @@ class SaveModService:
             )
         except Exception as e:
             print(f"[SaveMod] Ошибка отправки в пользовательский форум {forum_chat_id}: {e}")
+
+
+
+    async def _send_edited_to_user_forum(self, forum_chat_id: int, owner_id: int, client, saved, info_text: str):
+        peer_id = saved.chat_id if (saved.chat_id and saved.chat_id != owner_id) else (saved.sender_id or owner_id)
+        topic_user_name = await self.get_entity_name(client, peer_id)
+
+        async def _send(thread_id: int):
+            return await self.bot.send_message(
+                forum_chat_id,
+                message_thread_id=thread_id,
+                text=info_text,
+                parse_mode="HTML",
+            )
+
+        try:
+            await self.topics.send_to_topic(
+                owner_bot_id=owner_id,
+                scope="user",
+                forum_chat_id=forum_chat_id,
+                target_user_id=peer_id,
+                user_name=topic_user_name,
+                send_fn=_send,
+            )
+        except Exception as e:
+            print(f"[SaveMod] Ошибка отправки правки в пользовательский форум {forum_chat_id}: {e}")
