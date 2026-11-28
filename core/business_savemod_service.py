@@ -487,15 +487,17 @@ class BusinessSaveModService:
             sender_id = message.from_user.id if message.from_user else 0
             sender_name = await self.get_entity_name(sender_id, bot=message.bot)
             owner_name = await self.get_entity_name(owner_id, bot=message.bot)
+            chat_id = message.chat.id if message.chat else sender_id
+            chat_name = await self.get_entity_name(chat_id, bot=message.bot)
 
             caption = (
                 f"{prefix}"
                 f"📁 <b>Новое медиа в архиве</b>\n"
                 f"👤 <b>От:</b> {sender_name} (ID: <code>{sender_id}</code>)\n"
+                f"💬 <b>Кому / Чат:</b> {chat_name} (ID: <code>{chat_id}</code>)\n"
                 f"🎯 <b>Аккаунт:</b> {owner_name} (ID: <code>{owner_id}</code>)\n"
                 f"🕒 <b>Время:</b> {datetime.now().strftime('%H:%M:%S')}"
             )
-
             async def _send_admin(thread_id: int):
                 input_file = BufferedInputFile(raw, filename="media")
                 if media_type == "video_note":
