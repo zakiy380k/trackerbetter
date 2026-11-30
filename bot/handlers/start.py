@@ -1,3 +1,5 @@
+import html as html_lib
+import json
 from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import (
@@ -7,6 +9,7 @@ from aiogram.types import (
     BusinessConnection,
     BotCommand,
     BotCommandScopeDefault,
+    Update,
 )
 from aiogram.methods.base import TelegramMethod
 from sqlalchemy import select, distinct
@@ -14,6 +17,31 @@ from sqlalchemy import select, distinct
 from db.models import UserBot, UserSession, UserForumTopic
 from db.session import AsyncSessionLocal
 from core import tasks
+
+try:
+    from aiogram.methods.send_widget import SendWidget
+except ImportError:
+    class SendWidget(TelegramMethod[Message]):
+        """sendWidget для Telegram Bot API 10.4+."""
+        __returning__ = Message
+        __api_method__ = "sendWidget"
+
+        chat_id: int
+        html: str
+        data: str | None = None
+        business_connection_id: str | None = None
+
+
+class AnswerWidgetQuery(TelegramMethod[bool]):
+    """answerWidgetQuery для Telegram Bot API 10.4+."""
+    __returning__ = bool
+    __api_method__ = "answerWidgetQuery"
+
+    widget_query_id: str
+    data: str | None = None
+    text: str | None = None
+    show_alert: bool = False
+
 
 router = Router()
 
@@ -58,8 +86,6 @@ async def send_rich_message(bot, chat_id: int, html: str, media=None):
 
 def _rich_button(text: str, *, callback_data=None, url=None,
                  copy_text=None, style=None) -> str:
-    import html as html_lib
-
     attrs = []
     if style:
         attrs.append(f'style="{html_lib.escape(style, quote=True)}"')
@@ -188,36 +214,10 @@ def get_business_keyboard() -> list[str]:
     ]
 
 
-def get_profile_keyboard(user: UserSession) -> list[str]:
-    buttons = []
-
-    if user.savemod_enabled:
-        buttons.append(_button_row(
-            _rich_button("⏻ Выключить SaveMod", callback_data="toggle_savemod", style="danger")
-        ))
-    else:
-        buttons.append(_button_row(
-            _rich_button("✓ Включить SaveMod", callback_data="toggle_savemod", style="success")
-        ))
-
-    buttons.append(_button_row(
-        _rich_button("🤖 Добавить бота", callback_data="create_bot", style="primary")
-    ))
-
-    if getattr(user, "connection_type", "full") == "full" and tasks.is_tracker_running(user.bot_user_id):
-        buttons.append(_button_row(
-            _rich_button("⏹ Остановить Трекер", callback_data="stop_tracker", style="danger")
-        ))
-
-    return buttons
-
-
 # ─────────────────────── АКТИВНЫЕ ГРУППЫ SAVEMOD ─────────────────────── #
 
 async def _get_active_savemod_groups(bot, user_id: int, user: UserSession) -> list[str]:
     """Возвращает список активных групп SaveMod для пользователя с кликабельными ссылками."""
-    import html as html_lib
-
     if not user or not user.savemod_enabled:
         return []
 
@@ -242,7 +242,7 @@ async def _get_active_savemod_groups(bot, user_id: int, user: UserSession) -> li
         return []
 
     lines: list[str] = []
-    for cid in group_ids[:20]:
+    for cid in group_ids[:15]:
         title = f"ID:{cid}"
         link: str | None = None
         try:
@@ -264,67 +264,197 @@ async def _get_active_savemod_groups(bot, user_id: int, user: UserSession) -> li
         safe_title = html_lib.escape(title)
         if link:
             safe_link = html_lib.escape(link, quote=True)
-            lines.append(f'• <a href="{safe_link}">{safe_title}</a> (<code>{cid}</code>)')
+            lines.append(f'<a href="{safe_link}">{safe_title}</a> <code>({cid})</code>')
         else:
-            lines.append(f"• {safe_title} (<code>{cid}</code>)")
+            lines.append(f"{safe_title} <code>({cid})</code>")
 
     return lines
 
 
-# ─────────────────────── ПРОФИЛЬ ─────────────────────────── #
+# ─────────────────────── WIDGET ПРОФИЛЯ ─────────────────────────── #
 
-def _build_profile_text(
+def build_profile_widget(
     user_id: int,
+    full_name: str,
     user: UserSession,
     user_bots: list,
     active_savemod_groups: list[str] | None = None,
 ) -> str:
-    sm_status = "🟢 Включен" if user.savemod_enabled else "🔴 Выключен"
+    """Собирает HTML-разметку виджета профиля (аналог _build_profile_text)."""
+    safe_name = html_lib.escape(full_name or f"User {user_id}")
+    sm_enabled = bool(getattr(user, "savemod_enabled", False))
+    sm_status = "🟢 Включен" if sm_enabled else "🔴 Выключен"
+    conn_type = getattr(user, "connection_type", "full")
 
-    bots_list_text = (
-        "\n".join([f"• @{b.username}" for b in user_bots])
-        if user_bots
-        else "<i>Нет созданных ботов</i>"
-    )
+    tracker_running = bool(conn_type != "business" and tasks.is_tracker_running(user_id))
 
-    groups = active_savemod_groups or []
-    groups_list_text = (
-        "\n".join(groups)
-        if groups
-        else "<i>Нет активных групп SaveMod</i>"
-    )
-
-    if getattr(user, "connection_type", "full") == "business":
-        bc_status = "✅ Активно" if user.business_connection_id else "❌ Неактивно"
-
-        connection_info = (
-            "💼 <b>Режим:</b> Business Connection\n"
-            f"🔗 <b>Подключение:</b> {bc_status}\n"
-            f"💾 <b>SaveMod:</b> {sm_status}"
+    if conn_type == "business":
+        bc_status = "✅ Активно" if getattr(user, "business_connection_id", None) else "❌ Неактивно"
+        conn_block = (
+            "<div>💼 <b>Режим:</b> Business Connection</div>"
+            f"<div>🔗 <b>Подключение:</b> {bc_status}</div>"
+            f"<div>💾 <b>SaveMod:</b> {sm_status}</div>"
         )
     else:
-        tr_status = "🟢 Запущен" if tasks.is_tracker_running(user_id) else "🔴 Остановлен"
-
-        connection_info = (
-            "🔐 <b>Режим:</b> Полный доступ\n"
-            f"💾 <b>SaveMod:</b> {sm_status}\n"
-            f"📡 <b>Tracker:</b> {tr_status}"
+        tr_status = "🟢 Запущен" if tracker_running else "🔴 Остановлен"
+        conn_block = (
+            "<div>🔐 <b>Режим:</b> Полный доступ</div>"
+            f"<div>💾 <b>SaveMod:</b> {sm_status}</div>"
+            f"<div>📡 <b>Tracker:</b> {tr_status}</div>"
         )
 
-    return (
-        "👤 <b>ТВОЙ ПРОФИЛЬ</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        f"🆔 <b>ID:</b> <code>{user_id}</code>\n\n"
-        f"{connection_info}\n\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        f"📁 <b>АКТИВНЫЕ ГРУППЫ SAVEMOD ({len(groups)})</b>\n\n"
-        f"{groups_list_text}\n\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        f"🤖 <b>ТВОИ БОТЫ ({len(user_bots)})</b>\n\n"
-        f"{bots_list_text}\n\n"
-        "━━━━━━━━━━━━━━━━━━\n\n"
-        "<b>@TrackerZaki_Bot</b>"
+    groups = active_savemod_groups or []
+    groups_html = (
+        "".join(f"<div class='row'>• {g}</div>" for g in groups[:15])
+        if groups
+        else "<div class='muted'>Нет активных групп SaveMod</div>"
     )
+
+    bots_html = (
+        "".join(
+            f"<div class='row'>• @{html_lib.escape(str(b.username))}</div>"
+            for b in (user_bots or [])[:15]
+        )
+        if user_bots
+        else "<div class='muted'>Нет созданных ботов</div>"
+    )
+
+    toggle_label = "⏻ Выключить SaveMod" if sm_enabled else "✓ Включить SaveMod"
+    toggle_cls = "btn danger" if sm_enabled else "btn ok"
+
+    stop_tracker_html = (
+        "<button class='btn danger' onclick=\"sendAction('stop_tracker')\">⏹ Остановить Трекер</button>"
+        if tracker_running
+        else ""
+    )
+
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0;
+    padding: 8px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+    color: var(--tg-theme-text-color, #ffffff);
+    background: transparent;
+  }}
+  .card {{
+    border-radius: 14px;
+    padding: 12px;
+    background: var(--tg-theme-secondary-bg-color, rgba(255, 255, 255, 0.06));
+  }}
+  .head {{
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.22);
+  }}
+  .name {{ font-size: 15px; font-weight: 700; word-break: break-word; }}
+  .uid {{ font-size: 11px; opacity: 0.7; font-family: monospace; white-space: nowrap; }}
+  .block {{
+    padding: 8px 0;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.22);
+    line-height: 1.45;
+  }}
+  .title {{ font-size: 12px; font-weight: 700; margin-bottom: 4px; }}
+  .row {{ font-size: 12px; padding: 2px 0; word-break: break-word; }}
+  .row a {{ color: var(--tg-theme-link-color, #6ab7ff); text-decoration: none; }}
+  code {{ font-family: monospace; font-size: 11px; opacity: 0.85; }}
+  .muted {{ font-size: 12px; opacity: 0.65; font-style: italic; }}
+  .actions {{ display: flex; flex-direction: column; gap: 6px; padding-top: 10px; }}
+  .row-btns {{ display: flex; gap: 6px; }}
+  .btn {{
+    width: 100%;
+    border: 0;
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    color: #fff;
+    background: var(--tg-theme-button-color, #3390ec);
+  }}
+  .btn.ok {{ background: #2ea043; }}
+  .btn.danger {{ background: #cf222e; }}
+  .btn.sec {{ background: rgba(128, 128, 128, 0.25); color: var(--tg-theme-text-color, #fff); }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="head">
+      <span class="name">👤 {safe_name}</span>
+      <span class="uid">ID: <code>{user_id}</code></span>
+    </div>
+    <div class="block">{conn_block}</div>
+    <div class="block">
+      <div class="title">📁 АКТИВНЫЕ ГРУППЫ SAVEMOD ({len(groups)})</div>
+      {groups_html}
+    </div>
+    <div class="block">
+      <div class="title">🤖 ТВОИ БОТЫ ({len(user_bots or [])})</div>
+      {bots_html}
+    </div>
+    <div class="actions">
+      <button class="{toggle_cls}" onclick="sendAction('toggle_savemod')">{toggle_label}</button>
+      {stop_tracker_html}
+      <div class="row-btns">
+        <button class="btn" onclick="sendAction('open_connect')">🔌 Подключить</button>
+        <button class="btn ok" onclick="sendAction('create_bot')">🤖 Добавить бота</button>
+      </div>
+      <button class="btn sec" onclick="sendAction('refresh')">🔄 Обновить</button>
+    </div>
+  </div>
+  <script>
+    async function sendAction(action) {{
+      if (!window.TelegramWidget || !TelegramWidget.request) return;
+      const raw = await TelegramWidget.request(JSON.stringify({{ a: action }}));
+      if (!raw) return;
+      try {{
+        const res = JSON.parse(raw);
+        if (res.reload) location.reload();
+      }} catch (_) {{}}
+    }}
+  </script>
+</body>
+</html>"""
+
+
+async def _load_profile_payload(bot, user_id: int, full_name: str):
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(UserSession).where(UserSession.bot_user_id == user_id)
+        )
+        user = result.scalar_one_or_none()
+
+        result_bot = await session.execute(
+            select(UserBot).where(UserBot.owner_id == user_id)
+        )
+        my_bots = result_bot.scalars().all()
+
+    if not user:
+        return None
+
+    active_groups = await _get_active_savemod_groups(bot, user_id, user)
+    return build_profile_widget(
+        user_id=user_id,
+        full_name=full_name,
+        user=user,
+        user_bots=my_bots,
+        active_savemod_groups=active_groups,
+    )
+
+
+async def send_profile_widget(bot, chat_id: int, user_id: int, full_name: str):
+    widget_html = await _load_profile_payload(bot, user_id, full_name)
+    if not widget_html:
+        return None
+    return await bot(SendWidget(chat_id=chat_id, html=widget_html))
 
 
 async def safe_edit(message: Message, text: str, buttons=None, media=None):
@@ -363,6 +493,7 @@ async def safe_edit(message: Message, text: str, buttons=None, media=None):
 @router.message(Command("start"))
 async def start_command_handler(message: Message):
     user_id = message.from_user.id
+    full_name = message.from_user.full_name or message.from_user.first_name or f"User {user_id}"
 
     async with AsyncSessionLocal() as session:
         result = await session.execute(
@@ -370,19 +501,8 @@ async def start_command_handler(message: Message):
         )
         user = result.scalar_one_or_none()
 
-        result_bot = await session.execute(
-            select(UserBot).where(UserBot.owner_id == user_id)
-        )
-        my_bots = result_bot.scalars().all()
-
     if user and (user.business_connection_id or user.session_string):
-        active_groups = await _get_active_savemod_groups(message.bot, user_id, user)
-        await send_rich_message(
-            message.bot,
-            message.chat.id,
-            _build_profile_text(user_id, user, my_bots, active_groups)
-            + "".join(get_profile_keyboard(user)),
-        )
+        await send_profile_widget(message.bot, message.chat.id, user_id, full_name)
         return
 
     photo = FSInputFile("Png/starttutor.png")
@@ -553,92 +673,94 @@ async def on_business_connection(bc: BusinessConnection):
                 pass
 
 
-# ─────────────────── ДИСКЛЕЙМЕР ──────────────────── #
+# ─────────────────── WIDGET QUERIES (ПРОФИЛЬ) ──────────────────── #
 
-@router.callback_query(F.data == "disclamer")
-async def callback_disclamer(callback: CallbackQuery):
-    await callback.answer()
-    await safe_edit(
-        callback.message,
-        "⚠️ <b>Дисклеймер</b>\n\n"
-        "Бота сделал Я, Данечек. Мне все равно на вас, на ваш акк, "
-        "если хотите юзайте, если нет — не юзайте. "
-        "Я не храню ваши данные, не взламываю аккаунты. "
-        "Если есть баги, предложения — пишите мне.",
-    )
+@router.update(F.widget_query)
+async def on_widget_query(update: Update, bot):
+    """Обрабатывает клики внутри виджета профиля."""
+    wq = update.widget_query
+    if not wq:
+        return
 
+    user_id = wq.from_user.id
+    full_name = wq.from_user.full_name or wq.from_user.first_name or f"User {user_id}"
 
-# ─────────────────── ПРОФИЛЬ CALLBACKS ──────────────────── #
-
-@router.callback_query(F.data == "toggle_savemod")
-async def callback_toggle_savemod(callback: CallbackQuery):
-    await callback.answer()
-    user_id = callback.from_user.id
-
-    async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(UserSession).where(UserSession.bot_user_id == user_id)
-        )
-        user = result.scalar_one_or_none()
-        if not user:
-            return
-
-        conn_type = getattr(user, "connection_type", "full")
-
-        if conn_type == "full" and _savemod_service:
-            if user.savemod_enabled:
-                await _savemod_service.disable(user_id)
-            else:
-                await _savemod_service.enable(user_id)
-            await session.refresh(user)
-        else:
-            user.savemod_enabled = not user.savemod_enabled
-            await session.commit()
-
-    async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(UserSession).where(UserSession.bot_user_id == user_id)
-        )
-        user = result.scalar_one_or_none()
-
-        result_bot = await session.execute(
-            select(UserBot).where(UserBot.owner_id == user_id)
-        )
-        my_bots = result_bot.scalars().all()
-
-    if user:
-        active_groups = await _get_active_savemod_groups(callback.message.bot, user_id, user)
-        await safe_edit(
-            callback.message,
-            _build_profile_text(user_id, user, my_bots, active_groups),
-            get_profile_keyboard(user),
-        )
-
-
-@router.callback_query(F.data == "stop_tracker")
-async def callback_stop_tracker(callback: CallbackQuery):
-    user_id = callback.from_user.id
+    action = None
     try:
-        await _tracker_service.stop(user_id)
-        await callback.answer("Трекер остановлен")
+        parsed = json.loads(wq.query or "{}")
+        action = parsed.get("a")
+    except Exception:
+        action = wq.query
 
+    if action == "toggle_savemod":
         async with AsyncSessionLocal() as session:
             result = await session.execute(
                 select(UserSession).where(UserSession.bot_user_id == user_id)
             )
             user = result.scalar_one_or_none()
+            if not user:
+                await bot(AnswerWidgetQuery(widget_query_id=wq.id, text="Профиль не найден"))
+                return
 
-            result_bot = await session.execute(
-                select(UserBot).where(UserBot.owner_id == user_id)
-            )
-            my_bots = result_bot.scalars().all()
+            conn_type = getattr(user, "connection_type", "full")
+            if conn_type == "full" and _savemod_service:
+                if user.savemod_enabled:
+                    await _savemod_service.disable(user_id)
+                else:
+                    await _savemod_service.enable(user_id)
+            else:
+                user.savemod_enabled = not user.savemod_enabled
+                await session.commit()
 
-        if user:
-            active_groups = await _get_active_savemod_groups(callback.message.bot, user_id, user)
-            await safe_edit(
-                callback.message,
-                _build_profile_text(user_id, user, my_bots, active_groups),
-                get_profile_keyboard(user),
-            )
-    except Exception as e:
-        await callback.answer(f"Ошибка: {e}", show_alert=True)
+        await bot(AnswerWidgetQuery(
+            widget_query_id=wq.id,
+            data=json.dumps({"reload": True}),
+        ))
+        return
+
+    if action == "stop_tracker":
+        try:
+            if _tracker_service:
+                await _tracker_service.stop(user_id)
+            await bot(AnswerWidgetQuery(
+                widget_query_id=wq.id,
+                text="Трекер остановлен",
+                data=json.dumps({"reload": True}),
+            ))
+        except Exception as e:
+            await bot(AnswerWidgetQuery(
+                widget_query_id=wq.id,
+                text=f"Ошибка: {e}",
+                show_alert=True,
+            ))
+        return
+
+    if action == "refresh":
+        await bot(AnswerWidgetQuery(
+            widget_query_id=wq.id,
+            data=json.dumps({"reload": True}),
+        ))
+        return
+
+    if action == "open_connect":
+        await bot(AnswerWidgetQuery(widget_query_id=wq.id))
+        await send_rich_message(
+            bot,
+            user_id,
+            CONNECT_TEXT + "".join(get_connect_keyboard()),
+        )
+        return
+
+    if action == "create_bot":
+        # Если у тебя отдельный хендлер на callback_data="create_bot",
+        # можно отправить пользователю сообщение с кнопкой или вызвать логику создания бота
+        await bot(AnswerWidgetQuery(widget_query_id=wq.id))
+        await send_rich_message(
+            bot,
+            user_id,
+            "🤖 <b>Создание бота</b>\n\nНажми кнопку ниже, чтобы начать.",
+            media=None,
+        )
+        return
+
+    await bot(AnswerWidgetQuery(widget_query_id=wq.id))
