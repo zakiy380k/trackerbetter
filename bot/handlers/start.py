@@ -2,6 +2,7 @@ import html as html_lib
 import json
 from aiogram import Router, F
 from aiogram.filters import Command
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (
     FSInputFile,
     Message,
@@ -212,6 +213,29 @@ def get_business_keyboard() -> list[str]:
         _button_row(_rich_button("✅ Проверить подключение", callback_data="check_bc", style="success")),
         _button_row(_rich_button("⬅️ Назад", callback_data="open_connect")),
     ]
+
+
+def _get_profile_fallback_keyboard(user: UserSession) -> list[str]:
+    rows = []
+    if user.savemod_enabled:
+        rows.append(_button_row(
+            _rich_button("⏻ Выключить SaveMod", callback_data="toggle_savemod", style="danger")
+        ))
+    else:
+        rows.append(_button_row(
+            _rich_button("✓ Включить SaveMod", callback_data="toggle_savemod", style="success")
+        ))
+
+    if getattr(user, "connection_type", "full") != "business" and tasks.is_tracker_running(user.bot_user_id):
+        rows.append(_button_row(
+            _rich_button("⏹ Остановить Трекер", callback_data="stop_tracker", style="danger")
+        ))
+
+    rows.append(_button_row(
+        _rich_button("🔌 Подключить", callback_data="open_connect", style="primary"),
+        _rich_button("🤖 Добавить бота", callback_data="create_bot", style="success"),
+    ))
+    return rows
 
 
 # ─────────────────────── АКТИВНЫЕ ГРУППЫ SAVEMOD ─────────────────────── #
@@ -425,7 +449,50 @@ def build_profile_widget(
 </html>"""
 
 
-async def _load_profile_payload(bot, user_id: int, full_name: str) -> str | None:
+def _build_profile_fallback_text(
+    user_id: int,
+    full_name: str,
+    user: UserSession,
+    user_bots: list,
+    active_savemod_groups: list[str] | None = None,
+) -> str:
+    safe_name = html_lib.escape(full_name or f"User {user_id}")
+    sm_status = "🟢 Включен" if user.savemod_enabled else "🔴 Выключен"
+    conn_type = getattr(user, "connection_type", "full")
+
+    if conn_type == "business":
+        bc_status = "✅ Активно" if user.business_connection_id else "❌ Неактивно"
+        conn_info = (
+            "💼 <b>Режим:</b> Business Connection\n"
+            f"🔗 <b>Подключение:</b> {bc_status}\n"
+            f"💾 <b>SaveMod:</b> {sm_status}"
+        )
+    else:
+        tr_status = "🟢 Запущен" if tasks.is_tracker_running(user_id) else "🔴 Остановлен"
+        conn_info = (
+            "🔐 <b>Режим:</b> Полный доступ\n"
+            f"💾 <b>SaveMod:</b> {sm_status}\n"
+            f"📡 <b>Tracker:</b> {tr_status}"
+        )
+
+    bots_text = (
+        "\n".join(f"• @{html_lib.escape(str(b.username))}" for b in user_bots)
+        if user_bots
+        else "<i>Нет созданных ботов</i>"
+    )
+    groups = active_savemod_groups or []
+    groups_text = "\n".join(groups) if groups else "<i>Нет активных групп SaveMod</i>"
+
+    return (
+        f"👤 <b>{safe_name}</b> (<code>{user_id}</code>)\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"{conn_info}\n\n"
+        f"📁 <b>Группы SaveMod ({len(groups)})</b>\n{groups_text}\n\n"
+        f"🤖 <b>Боты ({len(user_bots)})</b>\n{bots_text}"
+    )
+
+
+async def send_profile_widget(bot, chat_id: int, user_id: int, full_name: str):
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(UserSession).where(UserSession.bot_user_id == user_id)
@@ -441,7 +508,7 @@ async def _load_profile_payload(bot, user_id: int, full_name: str) -> str | None
         return None
 
     active_groups = await _get_active_savemod_groups(bot, user_id, user)
-    return build_profile_widget(
+    widget_html = build_profile_widget(
         user_id=user_id,
         full_name=full_name,
         user=user,
@@ -449,12 +516,15 @@ async def _load_profile_payload(bot, user_id: int, full_name: str) -> str | None
         active_savemod_groups=active_groups,
     )
 
-
-async def send_profile_widget(bot, chat_id: int, user_id: int, full_name: str):
-    widget_html = await _load_profile_payload(bot, user_id, full_name)
-    if not widget_html:
-        return None
-    return await bot(SendWidget(chat_id=chat_id, html=widget_html))
+    try:
+        return await bot(SendWidget(chat_id=chat_id, html=widget_html))
+    except TelegramBadRequest as e:
+        print(f"[start] SendWidget fallback ({e}): using rich message")
+        fallback_html = (
+            _build_profile_fallback_text(user_id, full_name, user, my_bots, active_groups)
+            + "".join(_get_profile_fallback_keyboard(user))
+        )
+        return await send_rich_message(bot, chat_id, fallback_html)
 
 
 async def safe_edit(message: Message, text: str, buttons=None, media=None):
