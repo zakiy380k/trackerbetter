@@ -8,7 +8,7 @@ from aiogram.fsm.storage.redis import RedisStorage
 from redis.asyncio import Redis
 
 from config import BOT_TOKEN, WEBHOOK_URL, WEBHOOK_PATH
-
+from aiogram.types import Update
 from bot.handlers import start, terms, auth, tracker
 from core.user_bot_service import UserBotService
 from core.session_manager import SessionManager
