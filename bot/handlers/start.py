@@ -280,7 +280,7 @@ def build_profile_widget(
     user_bots: list,
     active_savemod_groups: list[str] | None = None,
 ) -> str:
-    """Собирает HTML-разметку виджета профиля (аналог _build_profile_text)."""
+    """Собирает HTML-разметку виджета профиля."""
     safe_name = html_lib.escape(full_name or f"User {user_id}")
     sm_enabled = bool(getattr(user, "savemod_enabled", False))
     sm_status = "🟢 Включен" if sm_enabled else "🔴 Выключен"
@@ -425,7 +425,7 @@ def build_profile_widget(
 </html>"""
 
 
-async def _load_profile_payload(bot, user_id: int, full_name: str):
+async def _load_profile_payload(bot, user_id: int, full_name: str) -> str | None:
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(UserSession).where(UserSession.bot_user_id == user_id)
@@ -673,17 +673,30 @@ async def on_business_connection(bc: BusinessConnection):
                 pass
 
 
+# ─────────────────── ДИСКЛЕЙМЕР ──────────────────── #
+
+@router.callback_query(F.data == "disclamer")
+async def callback_disclamer(callback: CallbackQuery):
+    await callback.answer()
+    await safe_edit(
+        callback.message,
+        "⚠️ <b>Дисклеймер</b>\n\n"
+        "Бота сделал Я, Данечек. Мне все равно на вас, на ваш акк, "
+        "если хотите юзайте, если нет — не юзайте. "
+        "Я не храню ваши данные, не взламываю аккаунты. "
+        "Если есть баги, предложения — пишите мне.",
+    )
+
+
 # ─────────────────── WIDGET QUERIES (ПРОФИЛЬ) ──────────────────── #
 
-@router.update(F.widget_query)
-async def on_widget_query(update: Update, bot):
+async def _handle_widget_query(update: Update, bot):
     """Обрабатывает клики внутри виджета профиля."""
-    wq = update.widget_query
+    wq = getattr(update, "widget_query", None)
     if not wq:
         return
 
     user_id = wq.from_user.id
-    full_name = wq.from_user.full_name or wq.from_user.first_name or f"User {user_id}"
 
     action = None
     try:
@@ -752,15 +765,21 @@ async def on_widget_query(update: Update, bot):
         return
 
     if action == "create_bot":
-        # Если у тебя отдельный хендлер на callback_data="create_bot",
-        # можно отправить пользователю сообщение с кнопкой или вызвать логику создания бота
         await bot(AnswerWidgetQuery(widget_query_id=wq.id))
+        create_btn = _button_row(
+            _rich_button("🤖 Создать бота", callback_data="create_bot", style="success")
+        )
         await send_rich_message(
             bot,
             user_id,
-            "🤖 <b>Создание бота</b>\n\nНажми кнопку ниже, чтобы начать.",
-            media=None,
+            "🤖 <b>Создание бота</b>\n\nНажми кнопку ниже, чтобы продолжить." + create_btn,
         )
         return
 
     await bot(AnswerWidgetQuery(widget_query_id=wq.id))
+
+
+if "update" in router.observers:
+    @router.observers["update"].filter(F.widget_query)
+    async def _on_widget_query_observer(event: Update, bot):
+        await _handle_widget_query(event, bot)
