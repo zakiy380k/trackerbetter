@@ -148,6 +148,14 @@ async def on_shutdown():
     await bot.session.close()
 
 
+@dp.update.outer_middleware()
+async def widget_query_middleware(handler, event: Update, data: dict):
+    if getattr(event, "widget_query", None) is not None:
+        from bot.handlers.start import _handle_widget_query
+        await _handle_widget_query(event, data["bot"])
+        return
+    return await handler(event, data)
+
 @app.get("/")
 async def root():
     return {"status": "alive"}
