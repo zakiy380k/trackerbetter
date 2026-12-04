@@ -8,7 +8,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from redis.asyncio import Redis
 
 from config import BOT_TOKEN
-from bot.handlers import start, terms, auth, tracker
+from bot.handlers import start, terms, auth, tracker, voice
 from core.tracker_service import TrackerService
 from core.session_manager import SessionManager
 from core.auth_service import AuthService
@@ -84,7 +84,7 @@ async def main():
     dp.include_router(terms.router)
     dp.include_router(auth.router)
     dp.include_router(tracker.router)
-
+    dp.include_router(voice.router)
     dp.include_router(user_bot_router)
 
     dp.include_router(forum_router)
