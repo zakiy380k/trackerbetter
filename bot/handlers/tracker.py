@@ -63,13 +63,32 @@ async def ask_for_token(call: CallbackQuery, state: FSMContext):
         parse_mode="HTML"
     )
 
-@router.message(CreateBotStates.waiting_token, F.bot.token == BOT_TOKEN, F.text)
+@router.message(CreateBotStates.waiting_token, F.text)
 async def process_token(
     message: Message,
     state: FSMContext,
     user_bot_service: UserBotService
 ):
     token = message.text.strip()
+
+    # Проверяем, что пользователь вообще что-то ввёл
+    if not token:
+        await message.answer("❌ Отправь токен от BotFather.")
+        return
+
+    # Не допускаем пробелы и переносы внутри токена
+    if any(char.isspace() for char in token):
+        await message.answer(
+            "❌ Это не похоже на токен. Отправь только токен от BotFather, без текста и пробелов."
+        )
+        return
+
+    # Проверяем примерный формат токена Telegram
+    if ":" not in token or len(token.split(":")) != 2:
+        await message.answer(
+            "❌ Неверный формат токена. Получить правильный токен можно у @BotFather."
+        )
+        return
 
     wait_msg = await message.answer("⏳ Проверяю токен...")
 
@@ -82,29 +101,33 @@ async def process_token(
             timeout=20
         )
 
-        if user_bot:
+        if user_bot is None:
             await wait_msg.edit_text(
-                f"✅ <b>Бот успешно создан и запущен!</b>\n\n"
-                f"@{user_bot.username}\n"
-                f"Название: {user_bot.title}",
-                parse_mode="HTML"
+                "❌ Telegram не принял этот токен. Проверь его у @BotFather."
             )
-            await state.clear()
+            return
 
-        else:
-            await wait_msg.edit_text(
-                "❌ Не удалось проверить токен.\n\n"
-                "Проверь его и попробуй снова или напиши /cancel."
-            )
+        await state.clear()
+
+        await wait_msg.edit_text(
+            f"✅ Бот @{user_bot.username} успешно добавлен!"
+        )
 
     except asyncio.TimeoutError:
         await wait_msg.edit_text(
-            "⌛ Проверка заняла слишком много времени. Попробуй ещё раз."
+            "❌ Telegram слишком долго отвечает. Попробуй позже."
         )
 
-    except Exception as e:
-        logging.exception("Ошибка создания дочернего бота")
-        await wait_msg.edit_text(f"❌ Ошибка: {str(e)[:300]}")
+    except TelegramUnauthorizedError:
+        await wait_msg.edit_text(
+            "❌ Токен недействителен или отозван. Получи новый у @BotFather."
+        )
+
+    except Exception:
+        logging.exception("Ошибка при добавлении пользовательского бота")
+        await wait_msg.edit_text(
+            "❌ Не удалось добавить бота. Попробуй ещё раз."
+        )
 
 @router.message(CreateBotStates.waiting_token, F.bot.token == BOT_TOKEN)
 async def process_token_not_text(message: Message):
