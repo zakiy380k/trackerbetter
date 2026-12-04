@@ -83,7 +83,7 @@ dp.include_router(admin.router)
 dp.include_router(forum_router)
 
 # ====================== FASTAPI ======================
-app = FastAPI(title="TrackerZaki Bot", telemetry={"tracing": False},)
+app = FastAPI(title="TrackerZaki Bot")
 
 @app.on_event("startup")
 async def on_startup():
