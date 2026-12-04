@@ -60,8 +60,12 @@ async def ask_for_token(call: CallbackQuery, state: FSMContext):
     )
 
 
-@router.message(CreateBotStates.waiting_token, F.bot.token == BOT_TOKEN)
+@router.message(CreateBotStates.waiting_token, F.bot.token == BOT_TOKEN, F.text)
 async def process_token(message: Message, state: FSMContext, user_bot_service: UserBotService):
+    if not message.text:
+        await message.answer("❌ Отправь токен бота обычным текстовым сообщением.")
+        return
+
     token = message.text.strip()
     wait_msg = await message.answer("⏳ Проверяю токен...")
     user_bot = await user_bot_service.add_bot(
@@ -83,9 +87,13 @@ async def process_token(message: Message, state: FSMContext, user_bot_service: U
     else:
         await wait_msg.edit_text(
             "❌ Не удалось создать бота. Проверь токен и попробуй снова.",
-             parse_mode="HTML"
+            parse_mode="HTML"
         )
 
+
+@router.message(CreateBotStates.waiting_token, F.bot.token == BOT_TOKEN)
+async def process_token_not_text(message: Message):
+    await message.answer("❌ Нужен текстовый токен бота — отправь его текстом.")
 def setup_tracker_handlers(tracker_service, savemod_service):
     pass
 @router.message(Command("tracker"))
