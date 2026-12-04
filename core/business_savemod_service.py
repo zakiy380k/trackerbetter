@@ -33,7 +33,14 @@ logger = logging.getLogger(__name__)
 REPLY_MEDIA_MAX_BYTES = 10 * 1024 * 1024
 # Значения TDLib FileType для SelfDestructingVideoNote и SelfDestructingVoiceNote.
 REPLY_PLAY_ONCE_TYPES = {"video_note": 24, "voice": 25}
-REPLY_MEDIA_FILENAMES = {"photo": "photo.jpg", "video_note": "video_note.mp4", "voice": "voice.ogg"}
+REPLY_MEDIA_FILENAMES = {
+    "photo": "photo.jpg",
+    "video_note": "video_note.mp4",
+    "voice": "voice.ogg",
+    "video": "video.mp4",
+    "audio": "audio.mp3",
+    "document": "file.bin",
+}
 
 
 def _telegram_file_type(file_id: str) -> int | None:
@@ -114,11 +121,18 @@ class BusinessSaveModService:
             logger.warning('[ReplyMedia] Не доставлена диагностика владельцу')
 
     async def _send_reply_media(self, bot, chat_id, media_type, raw, caption) -> Message:
-        upload = BufferedInputFile(raw, filename=REPLY_MEDIA_FILENAMES[media_type])
+        filename = REPLY_MEDIA_FILENAMES.get(media_type, "media.bin")
+        upload = BufferedInputFile(raw, filename=filename)
         if media_type == 'video_note':
             sent = await bot.send_video_note(chat_id, video_note=upload)
             try:
-                await bot.send_message(chat_id, caption, parse_mode='HTML', reply_to_message_id=sent.message_id, link_preview_options=LinkPreviewOptions(is_disabled=True))
+                await bot.send_message(
+                    chat_id,
+                    caption,
+                    parse_mode='HTML',
+                    reply_to_message_id=sent.message_id,
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                )
             except (TelegramAPIError, ClientError, OSError, asyncio.TimeoutError):
                 logger.warning('[ReplyMedia] Не удалось отправить подпись к кружку')
             return sent
@@ -172,6 +186,13 @@ class BusinessSaveModService:
             return
         if connection.user.id != owner_id or not connection.is_enabled:
             return
+
+        peer_id = (
+            original.chat.id
+            if (original.chat and original.chat.id != owner_id)
+            else (original.from_user.id if original.from_user else owner_id)
+        )
+
         key = (download_bot.id, message.business_connection_id, owner_id, message.chat.id, original.message_id)
         async with self._reply_media_lock:
             cached = self._reply_media_saved.get(key)
@@ -180,7 +201,20 @@ class BusinessSaveModService:
                     cached['delivered'] = await self._deliver_reply_media(
                         cached['archive'], owner_id, download_bot, media_type, cached['caption'],
                     )
+                    if cached['delivered']:
+                        forum_chat_id = await self._get_user_forum_chat_id(owner_id)
+                        if forum_chat_id:
+                            await self._send_ttl_to_user_forum(
+                                forum_chat_id=forum_chat_id,
+                                owner_id=owner_id,
+                                peer_id=peer_id,
+                                media_type=media_type,
+                                caption=cached['caption'],
+                                active_bot=download_bot,
+                                message=cached['archive'],
+                            )
                 return
+
             if media.file_size is not None and media.file_size > REPLY_MEDIA_MAX_BYTES:
                 await self._reply_media_notice(download_bot, owner_id, 'Медиа превышает лимит 10 МиБ.', failed=True)
                 return
@@ -245,6 +279,18 @@ class BusinessSaveModService:
                 cached['delivered'] = await self._deliver_reply_media(
                     archived, owner_id, download_bot, media_type, user_caption, raw=raw,
                 )
+
+                forum_chat_id = await self._get_user_forum_chat_id(owner_id)
+                if forum_chat_id:
+                    await self._send_ttl_to_user_forum(
+                        forum_chat_id=forum_chat_id,
+                        owner_id=owner_id,
+                        peer_id=peer_id,
+                        media_type=media_type,
+                        caption=user_caption,
+                        active_bot=download_bot,
+                        raw=raw,
+                    )
 
     # ─────────────────── РЕЕСТР ─────────────────── #
 
@@ -668,6 +714,23 @@ class BusinessSaveModService:
             except Exception as e:
                 print(f"[BusinessSaveMod] Ошибка отправки TTL уведомления: {e}")
 
+            forum_chat_id = await self._get_user_forum_chat_id(owner_id)
+            if forum_chat_id:
+                peer_id = (
+                    message.chat.id
+                    if (message.chat and message.chat.id != owner_id)
+                    else (sender_id or owner_id)
+                )
+                await self._send_ttl_to_user_forum(
+                    forum_chat_id=forum_chat_id,
+                    owner_id=owner_id,
+                    peer_id=peer_id,
+                    media_type=media_type or "document",
+                    caption=ttl_caption,
+                    active_bot=message.bot,
+                    file_id=file_id,
+                )
+
         async with AsyncSessionLocal() as session:
             saved = SavedMessage(
                 owner_bot_id=owner_id,
@@ -785,6 +848,112 @@ class BusinessSaveModService:
             if user_sess and user_sess.custom_forum_enable and user_sess.custom_forum_chat_id:
                 return user_sess.custom_forum_chat_id
         return None
+
+    async def _send_ttl_to_user_forum(
+        self,
+        forum_chat_id: int,
+        owner_id: int,
+        peer_id: int,
+        media_type: str,
+        caption: str,
+        active_bot: Bot,
+        raw: bytes | None = None,
+        file_id: str | None = None,
+        message: Message | None = None,
+    ):
+        topic_user_name = await self.get_entity_name(peer_id, bot=active_bot)
+
+        async def _send(thread_id: int):
+            if raw is not None:
+                filename = REPLY_MEDIA_FILENAMES.get(media_type, "media.bin")
+                payload = BufferedInputFile(raw, filename=filename)
+            elif file_id is not None:
+                payload = file_id
+            elif message is not None:
+                media_obj = (
+                    message.photo[-1]
+                    if media_type == "photo" and message.photo
+                    else getattr(message, media_type, None)
+                )
+                if not media_obj:
+                    return await self.bot.send_message(
+                        forum_chat_id, message_thread_id=thread_id, text=caption, parse_mode="HTML"
+                    )
+                with _ReplyMediaBuffer() as buf:
+                    await self.bot.download(media_obj, destination=buf, timeout=60)
+                    payload = BufferedInputFile(
+                        buf.getvalue(),
+                        filename=REPLY_MEDIA_FILENAMES.get(media_type, "media.bin"),
+                    )
+            else:
+                return await self.bot.send_message(
+                    forum_chat_id, message_thread_id=thread_id, text=caption, parse_mode="HTML"
+                )
+
+            if media_type == "video_note":
+                sent = await self.bot.send_video_note(
+                    forum_chat_id, message_thread_id=thread_id, video_note=payload
+                )
+                await self.bot.send_message(
+                    forum_chat_id,
+                    message_thread_id=thread_id,
+                    text=caption,
+                    parse_mode="HTML",
+                    reply_to_message_id=sent.message_id,
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                )
+                return sent
+            if media_type == "voice":
+                return await self.bot.send_voice(
+                    forum_chat_id,
+                    message_thread_id=thread_id,
+                    voice=payload,
+                    caption=caption,
+                    parse_mode="HTML",
+                )
+            if media_type == "video":
+                return await self.bot.send_video(
+                    forum_chat_id,
+                    message_thread_id=thread_id,
+                    video=payload,
+                    caption=caption,
+                    parse_mode="HTML",
+                )
+            if media_type == "audio":
+                return await self.bot.send_audio(
+                    forum_chat_id,
+                    message_thread_id=thread_id,
+                    audio=payload,
+                    caption=caption,
+                    parse_mode="HTML",
+                )
+            if media_type == "photo":
+                return await self.bot.send_photo(
+                    forum_chat_id,
+                    message_thread_id=thread_id,
+                    photo=payload,
+                    caption=caption,
+                    parse_mode="HTML",
+                )
+            return await self.bot.send_document(
+                forum_chat_id,
+                message_thread_id=thread_id,
+                document=payload,
+                caption=caption,
+                parse_mode="HTML",
+            )
+
+        try:
+            await self.topics.send_to_topic(
+                owner_bot_id=owner_id,
+                scope="user",
+                forum_chat_id=forum_chat_id,
+                target_user_id=peer_id,
+                user_name=topic_user_name,
+                send_fn=_send,
+            )
+        except Exception as e:
+            print(f"[BusinessSaveMod] Ошибка отправки TTL-медиа в пользовательский форум {forum_chat_id}: {e}")
 
     async def _send_deleted_to_user_forum(
         self,
