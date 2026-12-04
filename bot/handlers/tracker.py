@@ -59,37 +59,48 @@ async def ask_for_token(call: CallbackQuery, state: FSMContext):
         parse_mode="HTML"
     )
 
-
 @router.message(CreateBotStates.waiting_token, F.bot.token == BOT_TOKEN, F.text)
-async def process_token(message: Message, state: FSMContext, user_bot_service: UserBotService):
-    if not message.text:
-        await message.answer("❌ Отправь токен бота обычным текстовым сообщением.")
-        return
-
+async def process_token(
+    message: Message,
+    state: FSMContext,
+    user_bot_service: UserBotService
+):
     token = message.text.strip()
+
     wait_msg = await message.answer("⏳ Проверяю токен...")
-    user_bot = await user_bot_service.add_bot(
-        owner_id=message.from_user.id,
-        token=token
-    )
 
-    if user_bot:
-        await wait_msg.edit_text(
-            f"✅ <b>Бот успешно создан и запущен!</b>\n\n"
-            f"@{user_bot.username}\n"
-            f"Название: {user_bot.title}\n\n"
-            f"Теперь ты можешь использовать своего бота.\n"
-            f"Он работает параллельно с основным.",
-            parse_mode="HTML"
-        )
-        await state.clear()
-
-    else:
-        await wait_msg.edit_text(
-            "❌ Не удалось создать бота. Проверь токен и попробуй снова.",
-            parse_mode="HTML"
+    try:
+        user_bot = await asyncio.wait_for(
+            user_bot_service.add_bot(
+                owner_id=message.from_user.id,
+                token=token
+            ),
+            timeout=20
         )
 
+        if user_bot:
+            await wait_msg.edit_text(
+                f"✅ <b>Бот успешно создан и запущен!</b>\n\n"
+                f"@{user_bot.username}\n"
+                f"Название: {user_bot.title}",
+                parse_mode="HTML"
+            )
+            await state.clear()
+
+        else:
+            await wait_msg.edit_text(
+                "❌ Не удалось проверить токен.\n\n"
+                "Проверь его и попробуй снова или напиши /cancel."
+            )
+
+    except asyncio.TimeoutError:
+        await wait_msg.edit_text(
+            "⌛ Проверка заняла слишком много времени. Попробуй ещё раз."
+        )
+
+    except Exception as e:
+        logging.exception("Ошибка создания дочернего бота")
+        await wait_msg.edit_text(f"❌ Ошибка: {str(e)[:300]}")
 
 @router.message(CreateBotStates.waiting_token, F.bot.token == BOT_TOKEN)
 async def process_token_not_text(message: Message):
