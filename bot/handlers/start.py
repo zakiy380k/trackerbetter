@@ -1,7 +1,7 @@
 import html as html_lib
 import json
 from aiogram import Router, F
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (
     FSInputFile,
@@ -123,42 +123,28 @@ _user_bot_service = None
 
 BOT_USERNAME_TAG = "@TrackerZaki_Bot"
 
-# Подставь сюда реальные custom_emoji_id из своего эмодзи-пака
-EMOJI_GUIDE = "5312536423851630001"
-EMOJI_CREATE_BOT = "5312536423851630002"
-EMOJI_CONNECT = "5312536423851630003"
-EMOJI_FULL_CONN = "5312536423851630004"
-EMOJI_BIZ_CONN = "5312536423851630005"
-EMOJI_BACK = "5312536423851630006"
-EMOJI_COPY = "5312536423851630007"
-EMOJI_SETTINGS = "5312536423851630008"
-EMOJI_CHECK = "5312536423851630009"
-EMOJI_ON = "5312536423851630010"
-EMOJI_OFF = "5312536423851630011"
-EMOJI_STOP = "5312536423851630012"
-
 WELCOME_TEXT = (
-    "🔥 <b>TrackerZaki</b> — сервис для сохранения удалённых и отредактированных сообщений.\n\n"
+    "🔥 <b>TrackerZaki</b> — сохраняет удалённые и отредактированные сообщения в Telegram.\n\n"
     "<blockquote>"
-    "Чтобы сохранить сгорающее сообщение — ответь на него любым сообщением.\n"
-    "<i>напр. «Чуть позже гляну»</i>"
+    "Чтобы сохранить сгорающее медиа — ответь на него любым сообщением.\n"
+    "<i>Например: «Чуть позже гляну»</i>"
     "</blockquote>"
 )
 
 CONNECT_TEXT = (
-    "🔌 <b>Выбери способ подключения</b>\n\n"
+    "🔌 <b>Быстрое подключение</b>\n\n"
     "<blockquote>"
-    "• <b>Business Connection</b> — быстро, безопасно, без входа в аккаунт.\n"
-    "• <b>Full Connection</b> — через сессию, с мониторингом активности."
+    "• <b>Business Connection (рекомендуем)</b> — подключается за 30 секунд без входа в аккаунт.\n"
+    "• <b>Full Connection (расширенный)</b> — через сессию, с мониторингом активности."
     "</blockquote>"
 )
 
 BUSINESS_TEXT = (
-    "💼 <b>Business Connection</b>\n\n"
+    "💼 <b>Business Connection (3 шага)</b>\n\n"
     "<blockquote>"
     "1. Нажми <b>«Скопировать»</b> ниже.\n"
-    "2. Открой <b>Настройки → Мой аккаунт → Изменить → Автоматизация чатов</b>.\n"
-    "3. Вставь <b>@TrackerZaki_Bot</b> и сохрани."
+    "2. Открой <b>Настройки → Бизнес / Чат-боты</b>.\n"
+    "3. Вставь <b>@TrackerZaki_Bot</b> и нажми <b>«Проверить подключение»</b>."
     "</blockquote>"
 )
 
@@ -168,7 +154,8 @@ async def setup_bot_menu_commands(bot):
     commands = [
         BotCommand(command="start", description="Открыть профиль или меню"),
         BotCommand(command="setforum", description="Привязать форум-группу"),
-        BotCommand(command="auth", description="Войти через аккаунт"),
+        BotCommand(command="unsetforum", description="Отвязать форум-группу"),
+        BotCommand(command="auth", description="Расширенный вход через аккаунт"),
         BotCommand(command="help", description="Список команд"),
     ]
     await bot.set_my_commands(commands, scope=BotCommandScopeDefault())
@@ -198,8 +185,8 @@ def get_welcome_keyboard() -> list[str]:
 
 def get_connect_keyboard() -> list[str]:
     return [
-        _button_row(_rich_button("🔐 Full Connection", callback_data="agree", style="primary")),
-        _button_row(_rich_button("💼 Business Connection", callback_data="mode_business", style="success")),
+        _button_row(_rich_button("💼 Business Connection (быстро)", callback_data="mode_business", style="success")),
+        _button_row(_rich_button("🔐 Full Connection (расширенный)", callback_data="agree", style="primary")),
         _button_row(_rich_button("⬅️ Назад", callback_data="back_welcome")),
     ]
 
@@ -224,6 +211,11 @@ def _get_profile_fallback_keyboard(user: UserSession) -> list[str]:
     else:
         rows.append(_button_row(
             _rich_button("✓ Включить SaveMod", callback_data="toggle_savemod", style="success")
+        ))
+
+    if getattr(user, "custom_forum_enable", False) and getattr(user, "custom_forum_chat_id", None):
+        rows.append(_button_row(
+            _rich_button("🗑 Отвязать форум", callback_data="unlink_forum")
         ))
 
     if getattr(user, "connection_type", "full") != "business" and tasks.is_tracker_running(user.bot_user_id):
@@ -309,6 +301,7 @@ def build_profile_widget(
     sm_enabled = bool(getattr(user, "savemod_enabled", False))
     sm_status = "🟢 Включен" if sm_enabled else "🔴 Выключен"
     conn_type = getattr(user, "connection_type", "full")
+    has_forum = bool(getattr(user, "custom_forum_enable", False) and getattr(user, "custom_forum_chat_id", None))
 
     tracker_running = bool(conn_type != "business" and tasks.is_tracker_running(user_id))
 
@@ -331,7 +324,7 @@ def build_profile_widget(
     groups_html = (
         "".join(f"<div class='row'>• {g}</div>" for g in groups[:15])
         if groups
-        else "<div class='muted'>Нет активных групп SaveMod</div>"
+        else "<div class='muted'>Нет активных групп SaveMod (/setforum)</div>"
     )
 
     bots_html = (
@@ -345,6 +338,12 @@ def build_profile_widget(
 
     toggle_label = "⏻ Выключить SaveMod" if sm_enabled else "✓ Включить SaveMod"
     toggle_cls = "btn danger" if sm_enabled else "btn ok"
+
+    unlink_forum_html = (
+        "<button class='btn sec' onclick=\"sendAction('unlink_forum')\">🗑 Отвязать форум</button>"
+        if has_forum
+        else ""
+    )
 
     stop_tracker_html = (
         "<button class='btn danger' onclick=\"sendAction('stop_tracker')\">⏹ Остановить Трекер</button>"
@@ -426,6 +425,7 @@ def build_profile_widget(
     </div>
     <div class="actions">
       <button class="{toggle_cls}" onclick="sendAction('toggle_savemod')">{toggle_label}</button>
+      {unlink_forum_html}
       {stop_tracker_html}
       <div class="row-btns">
         <button class="btn" onclick="sendAction('open_connect')">🔌 Подключить</button>
@@ -481,7 +481,7 @@ def _build_profile_fallback_text(
         else "<i>Нет созданных ботов</i>"
     )
     groups = active_savemod_groups or []
-    groups_text = "\n".join(groups) if groups else "<i>Нет активных групп SaveMod</i>"
+    groups_text = "\n".join(groups) if groups else "<i>Нет активных групп SaveMod (/setforum)</i>"
 
     return (
         f"👤 <b>{safe_name}</b> (<code>{user_id}</code>)\n"
@@ -561,15 +561,20 @@ async def safe_edit(message: Message, text: str, buttons=None, media=None):
 # ─────────────────────── /start ─────────────────────────── #
 
 @router.message(Command("start"))
-async def start_command_handler(message: Message):
+async def start_command_handler(message: Message, command: CommandObject | None = None):
     user_id = message.from_user.id
     full_name = message.from_user.full_name or message.from_user.first_name or f"User {user_id}"
+    start_arg = (command.args or "").strip()[:128] if command else ""
 
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(UserSession).where(UserSession.bot_user_id == user_id)
         )
         user = result.scalar_one_or_none()
+
+        if start_arg and user and hasattr(user, "start_payload") and not getattr(user, "start_payload", None):
+            user.start_payload = start_arg
+            await session.commit()
 
     if user and (user.business_connection_id or user.session_string):
         await send_profile_widget(message.bot, message.chat.id, user_id, full_name)
@@ -589,8 +594,9 @@ async def help_command_handler(message: Message):
     await message.answer(
         "📌 <b>Список команд</b>\n\n"
         "• /start — открыть профиль или главное меню\n"
-        "• /setforum — привязать форум-группу для удалённых сообщений\n"
-        "• /auth — авторизовать аккаунт через сессию\n"
+        "• /setforum — привязать форум-группу по темам\n"
+        "• /unsetforum — отвязать форум-группу\n"
+        "• /auth — расширенный вход через аккаунт\n"
         "• /help — показать этот список",
         parse_mode="HTML",
     )
@@ -669,7 +675,7 @@ async def callback_check_bc(callback: CallbackQuery):
         await safe_edit(
             callback.message,
             "✅ <b>Business Connection активен!</b>\n\n"
-            "SaveMod работает — удалённые сообщения из бизнес-чатов "
+            "SaveMod работает — удалённые и изменённые сообщения из бизнес-чатов "
             "будут восстанавливаться и отправляться тебе.\n\n"
             "Напиши /start чтобы открыть профиль.",
         )
@@ -677,11 +683,31 @@ async def callback_check_bc(callback: CallbackQuery):
         await safe_edit(
             callback.message,
             "❌ <b>Подключение не найдено</b>\n\n"
-            "Убедись что добавил бота в:\n"
-            "<b>Настройки → Telegram для бизнеса → Чат-боты</b>\n\n"
+            "Убедись, что добавил бота в:\n"
+            "<b>Настройки → Бизнес / Чат-боты</b>\n\n"
             "После добавления нажми кнопку снова.",
             get_business_keyboard(),
         )
+
+
+@router.callback_query(F.data == "unlink_forum")
+async def callback_unlink_forum(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(UserSession).where(UserSession.bot_user_id == user_id)
+        )
+        user = result.scalar_one_or_none()
+        if user:
+            user.custom_forum_enable = False
+            user.custom_forum_chat_id = None
+            await session.commit()
+
+    await callback.answer("Форум отвязан")
+    await safe_edit(
+        callback.message,
+        "✅ Привязка форум-группы отключена. Напиши /start, чтобы открыть профиль.",
+    )
 
 
 # ─────────────────── BUSINESS CONNECTION EVENT ──────────────────── #
@@ -723,7 +749,7 @@ async def on_business_connection(bc: BusinessConnection):
                 await bc.bot.send_message(
                     user_id,
                     "✅ <b>Business Connection подключён!</b>\n\n"
-                    "SaveMod активирован — удалённые сообщения из бизнес-чатов "
+                    "SaveMod активирован — удалённые и изменённые сообщения из бизнес-чатов "
                     "будут восстанавливаться и отправляться тебе.\n\n"
                     "Напиши /start для управления.",
                     parse_mode="HTML",
@@ -797,6 +823,24 @@ async def _handle_widget_query(update: Update, bot):
 
         await bot(AnswerWidgetQuery(
             widget_query_id=wq.id,
+            data=json.dumps({"reload": True}),
+        ))
+        return
+
+    if action == "unlink_forum":
+        async with AsyncSessionLocal() as session:
+            result = await session.execute(
+                select(UserSession).where(UserSession.bot_user_id == user_id)
+            )
+            user = result.scalar_one_or_none()
+            if user:
+                user.custom_forum_enable = False
+                user.custom_forum_chat_id = None
+                await session.commit()
+
+        await bot(AnswerWidgetQuery(
+            widget_query_id=wq.id,
+            text="Форум отвязан",
             data=json.dumps({"reload": True}),
         ))
         return
