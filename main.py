@@ -73,8 +73,8 @@ auth.setup_auth_handlers(auth_service)
 start.setup_start_handlers(session_manager, tracker_service, savemod_service, user_bot_service)
 
 # ====================== РОУТЕРЫ ======================
-dp.include_router(voice.router)
 dp.include_router(business_router)
+dp.include_router(voice.router)
 dp.include_router(start.router)
 dp.include_router(terms.router)
 dp.include_router(auth.router)
@@ -83,7 +83,7 @@ dp.include_router(admin.router)
 dp.include_router(forum_router)
 
 # ====================== FASTAPI ======================
-app = FastAPI(title="TrackerZaki Bot")
+app = FastAPI(title="TrackerZaki Bot", telemetry={"tracing": False},)
 
 @app.on_event("startup")
 async def on_startup():
