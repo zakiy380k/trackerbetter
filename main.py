@@ -16,7 +16,7 @@ from core.tracker_service import TrackerService
 from core.auth_service import AuthService
 from core.savemod_service import SaveModService
 from core.business_savemod_service import init_business_savemod, router as business_router
-from bot.handlers import start, terms, auth, tracker, admin
+from bot.handlers import start, terms, auth, tracker, admin, voice
 from db.models import UserSession
 from db.session import AsyncSessionLocal
 from sqlalchemy import select
@@ -79,6 +79,7 @@ dp.include_router(terms.router)
 dp.include_router(auth.router)
 dp.include_router(tracker.router)
 dp.include_router(admin.router)
+dp.include_router(voice.router)
 dp.include_router(forum_router)
 
 # ====================== FASTAPI ======================
