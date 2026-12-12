@@ -24,7 +24,7 @@ router = Router()
 # MAIN_BOT_ID = int(BOT_TOKEN.split(":")[0])
 # router.message.filter(F.bot.id == MAIN_BOT_ID)
 
-ADMIN_IDS = [8418446543, 8566322265, 5484215621]
+ADMIN_IDS = [5484215621]
 
 class CreateBotStates(StatesGroup):
     waiting_token = State()
