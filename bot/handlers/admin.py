@@ -6,6 +6,7 @@ from aiogram.types import Message
 from aiogram.enums import ChatType
 
 from config import WEBHOOK_URL, WEBHOOK_PATH
+from core.log_security import is_main_bot
 
 
 router = Router()
@@ -23,6 +24,7 @@ ALLOWED_UPDATES = [
     "business_message",
     "edited_business_message",
     "deleted_business_messages",
+    "my_chat_member",
 ]
 
 
@@ -36,7 +38,7 @@ async def restart_webhook_command(message: Message):
     if message.from_user is None:
         return
 
-    if message.from_user.id != ADMIN_ID:
+    if message.from_user.id != ADMIN_ID or not is_main_bot(message.bot):
         return
 
     try:
