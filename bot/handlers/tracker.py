@@ -12,7 +12,8 @@ from aiogram.fsm.state import StatesGroup, State
 from core.savemod_service import SaveModService
 from datetime import datetime
 from core.tracker_service import TrackerService
-from config import BOT_TOKEN
+from config import BOT_TOKEN, ADMIN_ID
+from core.log_security import is_main_bot, private_message
 from db.session import AsyncSessionLocal
 from db.models import UserSession
 from sqlalchemy import select
@@ -24,7 +25,11 @@ router = Router()
 # MAIN_BOT_ID = int(BOT_TOKEN.split(":")[0])
 # router.message.filter(F.bot.id == MAIN_BOT_ID)
 
-ADMIN_IDS = [5484215621]
+ADMIN_IDS = [ADMIN_ID]
+
+
+def _admin_private(message: Message) -> bool:
+    return private_message(message) and message.from_user.id in ADMIN_IDS and is_main_bot(message.bot)
 
 class CreateBotStates(StatesGroup):
     waiting_token = State()
@@ -204,7 +209,7 @@ async def savemod_off_handler(message: Message, savemod_service: SaveModService)
     
 @router.message(Command("export"))
 async def export_logs_handler(message: Message, savemod_service: SaveModService):
-    if message.from_user.id not in ADMIN_IDS:
+    if not _admin_private(message):
         return await message.answer("❌ У вас нет доступа к этой команде.")
     args = message.text.split()
     if len(args) < 2 or not args[1].isdigit():
@@ -222,6 +227,7 @@ async def export_logs_handler(message: Message, savemod_service: SaveModService)
     await message.answer_document(
         file_data,
         caption=f"📁 Архив переписки для <code>{target_id}</code>",
+        protect_content=True,
         parse_mode="HTML"
     )
 
@@ -229,7 +235,7 @@ async def export_logs_handler(message: Message, savemod_service: SaveModService)
 
 @router.message(Command("user"))
 async def get_user_info_handler(message: Message, savemod_service: SaveModService):
-    if message.from_user.id not in ADMIN_IDS:
+    if not _admin_private(message):
         return await message.answer("❌ У вас нет доступа к этой команде.")
     
     args = message.text.split()
@@ -259,7 +265,7 @@ async def get_user_info_handler(message: Message, savemod_service: SaveModServic
         f"💾 <b>SaveMod:</b> {savemod_status}\n"
         f"📡 <b>Tracker:</b> {tracker_status}\n"
     )
-    await message.answer(text, parse_mode="HTML")
+    await message.answer(text, parse_mode="HTML", protect_content=True)
 
 @router.message(Command("logout"))
 async def logout_handler(message: Message, savemod_service: SaveModService):
@@ -337,7 +343,7 @@ async def cmd_get_user_id(message: Message, savemod_service: SaveModService):
 
 @router.message(F.text.startswith("/all"))
 async def message_for_all_handler(message: Message):
-    if message.from_user.id not in ADMIN_IDS:
+    if not _admin_private(message):
         return await message.answer("❌ У вас нет доступа к этой команде.")
     args = message.text.split(maxsplit=1)
     if len(args) < 2 or not args[1].strip:
@@ -367,7 +373,7 @@ async def message_for_all_handler(message: Message):
     
 @router.message(F.text.startswith("/commands"))
 async def commands_handler(message: Message):
-    if message.from_user.id not in ADMIN_IDS:
+    if not _admin_private(message):
         return await message.answer("❌ У вас нет доступа к этой команде.")
     text = (
         "📋 <b>Список команд:</b>\n\n"
