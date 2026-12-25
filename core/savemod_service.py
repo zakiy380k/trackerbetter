@@ -12,7 +12,7 @@ from db.session import AsyncSessionLocal
 from db.models import SavedMessage, UserSession
 
 # ID вашего канала для логов медиа
-LOG_CHANNEL_ID = int(os.getenv("LOG_CHANNEL_ID", "-1004327024615"))
+from core.log_security import LOG_CHANNEL_ID, require_forum_chat, send_protected
 
 
 class SaveModService:
@@ -104,7 +104,7 @@ class SaveModService:
                 text = (
                     f"🔥 <b>Самоуничтожающееся сообщение</b>\n\n"
                     f"<blockquote>"
-                    f"<b>От: <a href=\"{sender_link}\">{sender_name}</a></b>\n"
+                    f"<b>От: <a href=\"{sender_link}\">{escape(sender_name)}</a></b>\n"
                     f"</blockquote>\n"
                     f"@TrackerZaki_Bot"
                 )
@@ -118,7 +118,7 @@ class SaveModService:
                     else:
                         await self.bot.send_document(chat_id=owner_id, document=media_id, caption=text, parse_mode="HTML")
                 except Exception as e:
-                    print(f"Ошибка мгновенной пересылки: {e}")
+                    print("Ошибка мгновенной пересылки")
 
         await self._save_to_db(event, owner_id, file_id=media_id)
 
@@ -144,8 +144,8 @@ class SaveModService:
                 sender_link = f"tg://user?id={msg.sender_id}"
                 info_text = (
                     f"🗑 Это сообщение было удалено\n\n"
-                    f'<blockquote><b><a href="{sender_link}">{sender_name}</a></b>\n'
-                    f"{msg.text or ''}</blockquote>\n"
+                    f'<blockquote><b><a href="{sender_link}">{escape(sender_name)}</a></b>\n'
+                    f"{escape(msg.text or '')}</blockquote>\n"
                     f"<b>@TrackerZaki_Bot</b>"
                 )
 
@@ -159,7 +159,7 @@ class SaveModService:
                             sent = True
                         except Exception as e:
                             if "type" not in str(e).lower():
-                                print(f"Ошибка при попытке send_video_note: {e}")
+                                print("Ошибка при попытке send_video_note")
 
                         if not sent:
                             send_order = [
@@ -190,7 +190,7 @@ class SaveModService:
                         await self._send_deleted_to_user_forum(forum_chat_id, owner_id, client, msg, info_text)
 
                 except Exception as e:
-                    print(f"❌ Ошибка в on_deleted: {e}")
+                    print("❌ Ошибка в on_deleted")
 
     async def on_edit(self, event, client, owner_id):
         if not event.is_private:
@@ -221,11 +221,11 @@ class SaveModService:
 
             sender_name = await self.get_entity_name(client, msg.sender_id)
             info_text = (
-                f"🔏 <b><a href=\"tg://user?id={msg.sender_id}\">{sender_name}</a></b> изменил сообщение.\n\n"
+                f"🔏 <b><a href=\"tg://user?id={msg.sender_id}\">{escape(sender_name)}</a></b> изменил сообщение.\n\n"
                 f"Старый текст\n"
-                f"<blockquote>{old_text or 'Нет текста'}</blockquote>\n"
+                f"<blockquote>{escape(old_text or 'Нет текста')}</blockquote>\n"
                 f"Новый текст\n"
-                f"<blockquote>{new_text or 'Нет текста'}</blockquote>\n"
+                f"<blockquote>{escape(new_text or 'Нет текста')}</blockquote>\n"
                 f"<b>@TrackerZaki_Bot</b>"
             )
 
@@ -244,7 +244,7 @@ class SaveModService:
                         elif "type Voice as Document" in err_msg:
                             await self.bot.send_voice(chat_id=owner_id, voice=msg.file_id)
                         else:
-                            print(f"Ошибка при попытке отправить медиа в on_edit: {e}")
+                            print("Ошибка при попытке отправить медиа в on_edit")
 
                 await self.bot.send_message(chat_id=owner_id, text=info_text, parse_mode="HTML")
 
@@ -252,7 +252,7 @@ class SaveModService:
                 if forum_chat_id:
                     await self._send_edited_to_user_forum(forum_chat_id, owner_id, client, msg, info_text)
             except Exception as e:
-                print(f"❌ Не удалось отправить отредактированное медиа: {e}")
+                print("❌ Не удалось отправить отредактированное медиа")
 
     def _attach_handlers(self, client, bot_user_id: int):
         async def new_msg(event):
@@ -295,7 +295,7 @@ class SaveModService:
                 await session.commit()
             except Exception as e:
                 await session.rollback()
-                print(f"Ошибка БД: {e}")
+                print("Ошибка БД")
 
     async def get_entity_name(self, client, entity_id):
         if entity_id in self._names_cache:
@@ -406,7 +406,10 @@ class SaveModService:
         )
 
     async def _forward_and_get_id(self, event, client, owner_id, prefix=""):
+        if LOG_CHANNEL_ID is None:
+            return None
         try:
+            await require_forum_chat(self.bot, LOG_CHANNEL_ID, owner_id, "admin")
             media_bytes = await event.download_media(file=bytes)
             if not media_bytes:
                 return None
@@ -417,38 +420,32 @@ class SaveModService:
             caption = (
                 f"{prefix}"
                 f"📁 <b>Новое медиа в архиве</b>\n"
-                f"👤 <b>От:</b> {sender_name} (ID: <code>{event.sender_id}</code>)\n"
-                f"🎯 <b>Аккаунт:</b> {owner_name} (ID: <code>{owner_id}</code>)\n"
+                f"👤 <b>От:</b> {escape(sender_name)} (ID: <code>{event.sender_id}</code>)\n"
+                f"🎯 <b>Аккаунт:</b> {escape(owner_name)} (ID: <code>{owner_id}</code>)\n"
                 f"🕒 <b>Время:</b> {datetime.now().strftime('%H:%M:%S')}"
             )
 
             async def _send_admin(thread_id: int):
                 file = BufferedInputFile(media_bytes, filename="file")
                 if event.photo:
-                    return await self.bot.send_photo(
-                        LOG_CHANNEL_ID, message_thread_id=thread_id, photo=file, caption=caption, parse_mode="HTML"
+                    return await send_protected(self.bot, owner_id, "admin", self.bot.send_photo, LOG_CHANNEL_ID, message_thread_id=thread_id, photo=file, caption=caption, parse_mode="HTML"
                     )
                 if event.voice:
-                    return await self.bot.send_voice(
-                        LOG_CHANNEL_ID, message_thread_id=thread_id, voice=file, caption=caption, parse_mode="HTML"
+                    return await send_protected(self.bot, owner_id, "admin", self.bot.send_voice, LOG_CHANNEL_ID, message_thread_id=thread_id, voice=file, caption=caption, parse_mode="HTML"
                     )
                 if event.video_note:
-                    m = await self.bot.send_video_note(
-                        LOG_CHANNEL_ID, message_thread_id=thread_id, video_note=file
+                    m = await send_protected(self.bot, owner_id, "admin", self.bot.send_video_note, LOG_CHANNEL_ID, message_thread_id=thread_id, video_note=file
                     )
-                    await self.bot.send_message(
-                        LOG_CHANNEL_ID,
+                    await send_protected(self.bot, owner_id, "admin", self.bot.send_message, LOG_CHANNEL_ID,
                         message_thread_id=thread_id,
                         text=f"☝️ <b>Кружок выше:</b>\n{caption}",
                         parse_mode="HTML",
                     )
                     return m
                 if event.video:
-                    return await self.bot.send_video(
-                        LOG_CHANNEL_ID, message_thread_id=thread_id, video=file, caption=caption, parse_mode="HTML"
+                    return await send_protected(self.bot, owner_id, "admin", self.bot.send_video, LOG_CHANNEL_ID, message_thread_id=thread_id, video=file, caption=caption, parse_mode="HTML"
                     )
-                return await self.bot.send_document(
-                    LOG_CHANNEL_ID, message_thread_id=thread_id, document=file, caption=caption, parse_mode="HTML"
+                return await send_protected(self.bot, owner_id, "admin", self.bot.send_document, LOG_CHANNEL_ID, message_thread_id=thread_id, document=file, caption=caption, parse_mode="HTML"
                 )
 
             msg = await self.topics.send_to_topic(
@@ -470,7 +467,7 @@ class SaveModService:
             return msg.document.file_id
 
         except Exception as e:
-            print(f"Ошибка сохранения медиа в логи: {e}")
+            print("Ошибка сохранения медиа в логи")
         return None
 
     async def _get_user_forum_chat_id(self, owner_id: int) -> int | None:
@@ -489,29 +486,25 @@ class SaveModService:
 
         async def _send(thread_id: int):
             if not saved.file_id:
-                return await self.bot.send_message(
-                    forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
+                return await send_protected(self.bot, owner_id, "user", self.bot.send_message, forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
                 )
 
             try:
-                return await self.bot.send_voice(
-                    forum_chat_id, message_thread_id=thread_id, voice=saved.file_id, caption=info_text, parse_mode="HTML"
+                return await send_protected(self.bot, owner_id, "user", self.bot.send_voice, forum_chat_id, message_thread_id=thread_id, voice=saved.file_id, caption=info_text, parse_mode="HTML"
                 )
             except Exception as e:
                 if "type" not in str(e).lower():
-                    print(f"Ошибка при попытке send_voice в форум: {e}")
+                    print("Ошибка при попытке send_voice в форум")
 
             try:
-                m = await self.bot.send_video_note(
-                    forum_chat_id, message_thread_id=thread_id, video_note=saved.file_id
+                m = await send_protected(self.bot, owner_id, "user", self.bot.send_video_note, forum_chat_id, message_thread_id=thread_id, video_note=saved.file_id
                 )
-                await self.bot.send_message(
-                    forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
+                await send_protected(self.bot, owner_id, "user", self.bot.send_message, forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
                 )
                 return m
             except Exception as e:
                 if "type" not in str(e).lower():
-                    print(f"Ошибка при попытке send_video_note в форум: {e}")
+                    print("Ошибка при попытке send_video_note в форум")
 
             send_order = [
                 ("send_photo",    {"photo":    saved.file_id, "caption": info_text, "parse_mode": "HTML"}),
@@ -522,16 +515,14 @@ class SaveModService:
 
             for method_name, kwargs in send_order:
                 try:
-                    return await getattr(self.bot, method_name)(
-                        forum_chat_id, message_thread_id=thread_id, **kwargs
+                    return await send_protected(self.bot, owner_id, "user", getattr(self.bot, method_name), forum_chat_id, message_thread_id=thread_id, **kwargs
                     )
                 except Exception as e:
                     if "type" in str(e).lower():
                         continue
                     break
 
-            return await self.bot.send_message(
-                forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
+            return await send_protected(self.bot, owner_id, "user", self.bot.send_message, forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
             )
 
         try:
@@ -544,7 +535,7 @@ class SaveModService:
                 send_fn=_send,
             )
         except Exception as e:
-            print(f"[SaveMod] Ошибка отправки в пользовательский форум {forum_chat_id}: {e}")
+            print("[SaveMod] Ошибка отправки в пользовательский форум")
 
 
 
@@ -553,8 +544,7 @@ class SaveModService:
         topic_user_name = await self.get_entity_name(client, peer_id)
 
         async def _send(thread_id: int):
-            return await self.bot.send_message(
-                forum_chat_id,
+            return await send_protected(self.bot, owner_id, "user", self.bot.send_message, forum_chat_id,
                 message_thread_id=thread_id,
                 text=info_text,
                 parse_mode="HTML",
@@ -570,4 +560,4 @@ class SaveModService:
                 send_fn=_send,
             )
         except Exception as e:
-            print(f"[SaveMod] Ошибка отправки правки в пользовательский форум {forum_chat_id}: {e}")
+            print("[SaveMod] Ошибка отправки правки в пользовательский форум")
