@@ -8,6 +8,7 @@ from sqlalchemy import select, delete
 
 from db.session import AsyncSessionLocal
 from db.models import UserForumTopic
+from core.log_security import require_forum_chat, send_protected
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +127,7 @@ class ForumTopicManager:
         owner_bot_id, scope, db_target_id = key
         card_entity_id = owner_bot_id if scope == "admin" else db_target_id
 
+        await require_forum_chat(self.bot, forum_chat_id, owner_bot_id, scope)
         topic_name = self.build_topic_name(user_name, card_entity_id)
         topic = await self.bot.create_forum_topic(
             chat_id=forum_chat_id,
@@ -135,8 +137,8 @@ class ForumTopicManager:
 
         # Карточка отправляется и закрепляется ровно один раз при создании топика.
         try:
-            card_msg = await self.bot.send_message(
-                chat_id=forum_chat_id,
+            card_msg = await send_protected(
+                self.bot, owner_bot_id, scope, self.bot.send_message, forum_chat_id,
                 message_thread_id=thread_id,
                 text=self.build_user_card(user_name, card_entity_id),
                 parse_mode="HTML",
@@ -148,9 +150,9 @@ class ForumTopicManager:
                     disable_notification=True,
                 )
             except TelegramAPIError as e:
-                logger.warning("[ForumTopicManager] Не удалось закрепить карточку в chat=%s thread=%s: %s", forum_chat_id, thread_id, e)
+                logger.warning("[ForumTopicManager] Не удалось закрепить карточку")
         except TelegramAPIError as e:
-            logger.warning("[ForumTopicManager] Не удалось отправить карточку в chat=%s thread=%s: %s", forum_chat_id, thread_id, e)
+            logger.warning("[ForumTopicManager] Не удалось отправить карточку")
 
         self._cache[key] = (forum_chat_id, thread_id)
         await self._save_to_db(key, forum_chat_id, thread_id)
@@ -164,6 +166,7 @@ class ForumTopicManager:
         user_name: str,
         target_user_id: int | None = None,
     ) -> int:
+        await require_forum_chat(self.bot, forum_chat_id, owner_bot_id, scope)
         key = self._make_key(owner_bot_id, scope, target_user_id)
         cached = self._cache.get(key)
         if cached and cached[0] == forum_chat_id:
@@ -220,6 +223,7 @@ class ForumTopicManager:
         except TelegramBadRequest as exc:
             if not self._is_topic_missing_error(exc):
                 raise
+            await require_forum_chat(self.bot, forum_chat_id, owner_bot_id, scope)
             async with self._get_lock(key):
                 self._cache.pop(key, None)
                 await self._delete_from_db(key)
