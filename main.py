@@ -1,4 +1,5 @@
 import os
+import hmac
 import asyncio
 import logging
 from fastapi import FastAPI, Request
@@ -23,10 +24,13 @@ from sqlalchemy import select
 from db.init_db import init_db   # ← Добавили импорт
 from db.cleanup import cleanup_loop
 from core.forum_group import forum_router
+from core.log_security import install_private_filters
 
 # ====================== REDIS STORAGE ======================
 redis_url = os.getenv("REDIS_URL")
 WEBHOOK_SECRET = os.environ["WEBHOOK_SECRET"]
+if not WEBHOOK_SECRET:
+    raise RuntimeError("WEBHOOK_SECRET должен быть задан")
 
 if redis_url:
     try:
@@ -39,7 +43,7 @@ if redis_url:
         storage = RedisStorage(redis=redis)
         print("✅ RedisStorage успешно подключён")
     except Exception as e:
-        print(f"⚠️ Ошибка Redis: {e}")
+        print("⚠️ Ошибка Redis")
         from aiogram.fsm.storage.memory import MemoryStorage
         storage = MemoryStorage()
 else:
@@ -81,6 +85,7 @@ dp.include_router(auth.router)
 dp.include_router(tracker.router)
 dp.include_router(admin.router)
 dp.include_router(forum_router)
+install_private_filters(dp, forum_router)
 
 # ====================== FASTAPI ======================
 app = FastAPI(title="TrackerZaki Bot")
@@ -98,7 +103,7 @@ async def on_startup():
         url=WEBHOOK_URL + WEBHOOK_PATH,
         allowed_updates=[
             "message", "callback_query", "business_connection",
-            "business_message", "edited_business_message", "deleted_business_messages"
+            "business_message", "edited_business_message", "deleted_business_messages", "my_chat_member"
         ],
         secret_token=WEBHOOK_SECRET
     )
@@ -126,7 +131,7 @@ async def telegram_webhook(request: Request):
     secret_header = request.headers.get(
         "X-Telegram-Bot-Api-Secret-Token"
     )
-    if secret_header != WEBHOOK_SECRET:
+    if not secret_header or not hmac.compare_digest(secret_header.encode(), WEBHOOK_SECRET.encode()):
         from fastapi import HTTPException
         raise HTTPException(status_code=403, detail="Access denied: invalid secret token")
     update_data = await request.json()
