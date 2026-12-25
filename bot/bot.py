@@ -23,6 +23,7 @@ from sqlalchemy import select
 from db.models import UserSession
 from db.session import AsyncSessionLocal
 from core.forum_group import forum_router
+from core.log_security import install_private_filters
 
 redis_url = os.getenv("REDIS_URL")
 
@@ -37,7 +38,7 @@ if redis_url:
         storage = RedisStorage(redis=redis)
         print("✅ RedisStorage успешно подключён (Persistent)")
     except Exception as e:
-        print(f"⚠️ Ошибка подключения к Redis: {e}")
+        print("⚠️ Ошибка подключения к Redis")
         from aiogram.fsm.storage.memory import MemoryStorage
         storage = MemoryStorage()
         print("→ Используется MemoryStorage")
@@ -88,6 +89,7 @@ async def main():
     dp.include_router(user_bot_router)
 
     dp.include_router(forum_router)
+    install_private_filters(dp, forum_router)
 
 
     # 6. Инициализация БД
@@ -125,6 +127,7 @@ async def main():
             "business_message",
             "edited_business_message",
             "deleted_business_messages",
+            "my_chat_member",
         ],
     )
 
