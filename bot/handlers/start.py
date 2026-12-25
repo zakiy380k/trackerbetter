@@ -13,11 +13,12 @@ from aiogram.types import (
     Update,
 )
 from aiogram.methods.base import TelegramMethod
-from sqlalchemy import select, distinct
+from sqlalchemy import select
 
-from db.models import UserBot, UserSession, UserForumTopic
+from db.models import UserBot, UserSession
 from db.session import AsyncSessionLocal
 from core import tasks
+from core.log_security import validate_forum_chat
 
 try:
     from aiogram.methods.send_widget import SendWidget
@@ -233,58 +234,16 @@ def _get_profile_fallback_keyboard(user: UserSession) -> list[str]:
 # ─────────────────────── АКТИВНЫЕ ГРУППЫ SAVEMOD ─────────────────────── #
 
 async def _get_active_savemod_groups(bot, user_id: int, user: UserSession) -> list[str]:
-    """Возвращает список активных групп SaveMod для пользователя с кликабельными ссылками."""
-    if not user or not user.savemod_enabled:
+    """Показывает только действующую безопасную группу, без приглашений."""
+    if not user or not user.savemod_enabled or not user.custom_forum_enable:
         return []
-
-    group_ids: list[int] = []
-
-    if getattr(user, "custom_forum_enable", False) and getattr(user, "custom_forum_chat_id", None):
-        group_ids.append(int(user.custom_forum_chat_id))
-
-    async with AsyncSessionLocal() as session:
-        res = await session.execute(
-            select(distinct(UserForumTopic.forum_chat_id)).where(
-                UserForumTopic.owner_bot_id == user_id,
-                UserForumTopic.scope == "user",
-                UserForumTopic.forum_chat_id.is_not(None),
-            )
-        )
-        for cid in res.scalars().all():
-            if cid and int(cid) not in group_ids:
-                group_ids.append(int(cid))
-
-    if not group_ids:
+    cid = user.custom_forum_chat_id
+    if not cid:
         return []
-
-    lines: list[str] = []
-    for cid in group_ids[:15]:
-        title = f"ID:{cid}"
-        link: str | None = None
-        try:
-            chat = await bot.get_chat(cid)
-            title = chat.title or chat.full_name or f"ID:{cid}"
-            if getattr(chat, "username", None):
-                link = f"https://t.me/{chat.username}"
-            elif getattr(chat, "invite_link", None):
-                link = chat.invite_link
-            else:
-                try:
-                    invite = await bot.create_chat_invite_link(cid, member_limit=1)
-                    link = invite.invite_link
-                except Exception:
-                    link = None
-        except Exception:
-            title = f"ID:{cid}"
-
-        safe_title = html_lib.escape(title)
-        if link:
-            safe_link = html_lib.escape(link, quote=True)
-            lines.append(f'<a href="{safe_link}">{safe_title}</a> <code>({cid})</code>')
-        else:
-            lines.append(f"{safe_title} <code>({cid})</code>")
-
-    return lines
+    ok, title, _ = await validate_forum_chat(bot, cid, user_id, "user")
+    if not ok:
+        return []
+    return [f"{html_lib.escape(title)} <code>({cid})</code>"]
 
 
 # ─────────────────────── WIDGET ПРОФИЛЯ ─────────────────────────── #
@@ -493,6 +452,8 @@ def _build_profile_fallback_text(
 
 
 async def send_profile_widget(bot, chat_id: int, user_id: int, full_name: str):
+    if chat_id != user_id:
+        return None
     async with AsyncSessionLocal() as session:
         result = await session.execute(
             select(UserSession).where(UserSession.bot_user_id == user_id)
@@ -519,7 +480,7 @@ async def send_profile_widget(bot, chat_id: int, user_id: int, full_name: str):
     try:
         return await bot(SendWidget(chat_id=chat_id, html=widget_html))
     except TelegramBadRequest as e:
-        print(f"[start] SendWidget fallback ({e}): using rich message")
+        print("[start] SendWidget fallback: using rich message")
         fallback_html = (
             _build_profile_fallback_text(user_id, full_name, user, my_bots, active_groups)
             + "".join(_get_profile_fallback_keyboard(user))
@@ -555,13 +516,15 @@ async def safe_edit(message: Message, text: str, buttons=None, media=None):
         ))
     except Exception as e:
         if "message is not modified" not in str(e).lower():
-            print(f"[start] safe_edit error: {e}")
+            print("[start] safe_edit error")
 
 
 # ─────────────────────── /start ─────────────────────────── #
 
 @router.message(Command("start"))
 async def start_command_handler(message: Message, command: CommandObject | None = None):
+    if message.chat.type != "private" or not message.from_user or message.chat.id != message.from_user.id:
+        return
     user_id = message.from_user.id
     full_name = message.from_user.full_name or message.from_user.first_name or f"User {user_id}"
     start_arg = (command.args or "").strip()[:128] if command else ""
@@ -743,7 +706,7 @@ async def on_business_connection(bc: BusinessConnection):
             try:
                 get_service().register_connection(bc.id, user_id)
             except Exception as e:
-                print(f"[BC] register_connection error: {e}")
+                print("[BC] register_connection error")
 
             try:
                 await bc.bot.send_message(
@@ -755,7 +718,7 @@ async def on_business_connection(bc: BusinessConnection):
                     parse_mode="HTML",
                 )
             except Exception as e:
-                print(f"[BC] Уведомление не доставлено {user_id}: {e}")
+                print("[BC] Уведомление не доставлено")
         else:
             if user:
                 user.business_connection_id = None
@@ -857,7 +820,7 @@ async def _handle_widget_query(update: Update, bot):
         except Exception as e:
             await bot(AnswerWidgetQuery(
                 widget_query_id=wq.id,
-                text=f"Ошибка: {e}",
+                text="Ошибка выполнения операции.",
                 show_alert=True,
             ))
         return
