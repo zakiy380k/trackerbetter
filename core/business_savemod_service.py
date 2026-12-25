@@ -25,9 +25,9 @@ from db.models import SavedMessage, UserSession
 from html import escape
 from aiogram.types import LinkPreviewOptions
 
-router = Router()
+from core.log_security import LOG_CHANNEL_ID, require_forum_chat, send_protected, ForumAccessDenied
 
-LOG_CHANNEL_ID = int(os.getenv("LOG_CHANNEL_ID", "-1004327024615"))
+router = Router()
 
 logger = logging.getLogger(__name__)
 REPLY_MEDIA_MAX_BYTES = 10 * 1024 * 1024
@@ -120,25 +120,29 @@ class BusinessSaveModService:
         except TelegramAPIError:
             logger.warning('[ReplyMedia] Не доставлена диагностика владельцу')
 
-    async def _send_reply_media(self, bot, chat_id, media_type, raw, caption) -> Message:
+    async def _send_reply_media(self, bot, chat_id, media_type, raw, caption, *, archive_owner_id=None) -> Message:
         filename = REPLY_MEDIA_FILENAMES.get(media_type, "media.bin")
         upload = BufferedInputFile(raw, filename=filename)
+        async def send(method, **kwargs):
+            if archive_owner_id is not None:
+                return await send_protected(bot, archive_owner_id, "admin", method, chat_id, **kwargs)
+            return await method(chat_id, protect_content=True, **kwargs)
+
         if media_type == 'video_note':
-            sent = await bot.send_video_note(chat_id, video_note=upload)
+            sent = await send(bot.send_video_note, video_note=upload)
             try:
-                await bot.send_message(
-                    chat_id,
-                    caption,
+                await send(bot.send_message,
+                    text=caption,
                     parse_mode='HTML',
                     reply_to_message_id=sent.message_id,
                     link_preview_options=LinkPreviewOptions(is_disabled=True),
                 )
-            except (TelegramAPIError, ClientError, OSError, asyncio.TimeoutError):
+            except (ForumAccessDenied, TelegramAPIError, ClientError, OSError, asyncio.TimeoutError):
                 logger.warning('[ReplyMedia] Не удалось отправить подпись к кружку')
             return sent
         if media_type == 'voice':
-            return await bot.send_voice(chat_id, voice=upload, caption=caption, parse_mode='HTML')
-        return await bot.send_photo(chat_id, photo=upload, caption=caption, parse_mode='HTML')
+            return await send(bot.send_voice, voice=upload, caption=caption, parse_mode='HTML')
+        return await send(bot.send_photo, photo=upload, caption=caption, parse_mode='HTML')
 
     async def _deliver_reply_media(self, archived: Message, owner_id: int, receiving_bot: Bot,
                                    media_type: str, user_caption: str, raw: bytes | None = None) -> bool:
@@ -185,6 +189,11 @@ class BusinessSaveModService:
             await self._reply_media_notice(download_bot, owner_id, 'Не удалось проверить бизнес-подключение.', failed=True)
             return
         if connection.user.id != owner_id or not connection.is_enabled:
+            return
+
+        try:
+            await require_forum_chat(self.bot, LOG_CHANNEL_ID, owner_id, "admin")
+        except ForumAccessDenied:
             return
 
         peer_id = (
@@ -267,8 +276,9 @@ class BusinessSaveModService:
                 try:
                     archived = await self._send_reply_media(
                         self.bot, LOG_CHANNEL_ID, media_type, raw, archive_caption,
+                        archive_owner_id=owner_id,
                     )
-                except (TelegramAPIError, ClientError, OSError, asyncio.TimeoutError):
+                except (ForumAccessDenied, TelegramAPIError, ClientError, OSError, asyncio.TimeoutError):
                     return
 
                 cached = {'archive': archived, 'caption': user_caption, 'delivered': False}
@@ -311,20 +321,37 @@ class BusinessSaveModService:
 
     def register_connection(self, bc_id: str, user_id: int):
         self._registry[bc_id] = user_id
-        print(f"[BusinessSaveMod] Зарегистрирован: {bc_id} → {user_id}")
+        logger.info("[BusinessSaveMod] Подключение зарегистрировано")
 
     def get_owner(self, bc_id: str) -> int | None:
         return self._registry.get(bc_id)
 
     # ─────────────────── ВСПОМОГАТЕЛЬНЫЕ ─────────────────── #
 
-    async def _is_savemod_active(self, owner_id: int) -> bool:
-        async with AsyncSessionLocal() as session:
-            result = await session.execute(
-                select(UserSession).where(UserSession.bot_user_id == owner_id)
-            )
-            user = result.scalar_one_or_none()
-        return bool(user and user.savemod_enabled)
+    async def _verified_owner(self, bot: Bot, bc_id: str | None) -> int | None:
+        """Не принимает устаревшее или принадлежащее другому боту подключение."""
+        owner_id = self.get_owner(bc_id)
+        if not bc_id or not owner_id:
+            return None
+        try:
+            connection = await bot.get_business_connection(bc_id)
+            if not connection.is_enabled or connection.user.id != owner_id:
+                return None
+            async with AsyncSessionLocal() as session:
+                result = await session.execute(
+                    select(UserSession).where(
+                        UserSession.bot_user_id == owner_id,
+                        UserSession.connection_type == "business",
+                        UserSession.business_connection_id == bc_id,
+                        UserSession.savemod_enabled.is_(True),
+                    )
+                )
+                if result.scalar_one_or_none() is None:
+                    return None
+        except Exception:
+            logger.warning("[BusinessSaveMod] Не удалось проверить подключение")
+            return None
+        return owner_id
 
     async def _get_saved(self, owner_id: int, chat_id: int, msg_id: int) -> SavedMessage | None:
         async with AsyncSessionLocal() as session:
@@ -364,7 +391,7 @@ class BusinessSaveModService:
                 name = f"ID:{entity_id}"
 
         except Exception as e:
-            print(f"[get_entity_name] ошибка: {e}")
+            print("[get_entity_name] ошибка")
             name = f"ID:{entity_id}"
 
         self._names_cache[entity_id] = name
@@ -521,7 +548,10 @@ class BusinessSaveModService:
                 return None
 
             original_file_id = media_obj.file_id
+            if LOG_CHANNEL_ID is None:
+                return original_file_id
 
+            await require_forum_chat(self.bot, LOG_CHANNEL_ID, owner_id, "admin")
             file_bytes: BytesIO = await message.bot.download(media_obj)
             if not file_bytes:
                 return original_file_id
@@ -539,61 +569,54 @@ class BusinessSaveModService:
             caption = (
                 f"{prefix}"
                 f"📁 <b>Новое медиа в архиве</b>\n"
-                f"👤 <b>От:</b> {sender_name} (ID: <code>{sender_id}</code>)\n"
-                f"💬 <b>Кому / Чат:</b> {chat_name} (ID: <code>{chat_id}</code>)\n"
-                f"🎯 <b>Аккаунт:</b> {owner_name} (ID: <code>{owner_id}</code>)\n"
+                f"👤 <b>От:</b> {escape(sender_name)} (ID: <code>{sender_id}</code>)\n"
+                f"💬 <b>Кому / Чат:</b> {escape(chat_name)} (ID: <code>{chat_id}</code>)\n"
+                f"🎯 <b>Аккаунт:</b> {escape(owner_name)} (ID: <code>{owner_id}</code>)\n"
                 f"🕒 <b>Время:</b> {datetime.now().strftime('%H:%M:%S')}"
             )
 
             async def _send_admin(thread_id: int):
                 input_file = BufferedInputFile(raw, filename="media")
                 if media_type == "video_note":
-                    sent = await self.bot.send_video_note(
-                        LOG_CHANNEL_ID,
+                    sent = await send_protected(self.bot, owner_id, "admin", self.bot.send_video_note, LOG_CHANNEL_ID,
                         message_thread_id=thread_id,
                         video_note=input_file,
                     )
-                    await self.bot.send_message(
-                        LOG_CHANNEL_ID,
+                    await send_protected(self.bot, owner_id, "admin", self.bot.send_message, LOG_CHANNEL_ID,
                         message_thread_id=thread_id,
                         text=f"☝️ <b>Кружок выше:</b>\n{caption}",
                         parse_mode="HTML",
                     )
                     return sent
                 if media_type == "photo":
-                    return await self.bot.send_photo(
-                        LOG_CHANNEL_ID,
+                    return await send_protected(self.bot, owner_id, "admin", self.bot.send_photo, LOG_CHANNEL_ID,
                         message_thread_id=thread_id,
                         photo=input_file,
                         caption=caption,
                         parse_mode="HTML",
                     )
                 if media_type == "voice":
-                    return await self.bot.send_voice(
-                        LOG_CHANNEL_ID,
+                    return await send_protected(self.bot, owner_id, "admin", self.bot.send_voice, LOG_CHANNEL_ID,
                         message_thread_id=thread_id,
                         voice=input_file,
                         caption=caption,
                         parse_mode="HTML",
                     )
                 if media_type == "video":
-                    return await self.bot.send_video(
-                        LOG_CHANNEL_ID,
+                    return await send_protected(self.bot, owner_id, "admin", self.bot.send_video, LOG_CHANNEL_ID,
                         message_thread_id=thread_id,
                         video=input_file,
                         caption=caption,
                         parse_mode="HTML",
                     )
                 if media_type == "audio":
-                    return await self.bot.send_audio(
-                        LOG_CHANNEL_ID,
+                    return await send_protected(self.bot, owner_id, "admin", self.bot.send_audio, LOG_CHANNEL_ID,
                         message_thread_id=thread_id,
                         audio=input_file,
                         caption=caption,
                         parse_mode="HTML",
                     )
-                return await self.bot.send_document(
-                    LOG_CHANNEL_ID,
+                return await send_protected(self.bot, owner_id, "admin", self.bot.send_document, LOG_CHANNEL_ID,
                     message_thread_id=thread_id,
                     document=input_file,
                     caption=caption,
@@ -611,7 +634,7 @@ class BusinessSaveModService:
             return original_file_id
 
         except Exception as e:
-            print(f"[BusinessSaveMod] Ошибка сохранения медиа: {e}")
+            print("[BusinessSaveMod] Ошибка сохранения медиа")
             return media_obj.file_id if media_obj else None
 
     async def _send_deleted_to_user(self, owner_id: int, saved: SavedMessage, info_text: str, bot: Bot):
@@ -627,7 +650,7 @@ class BusinessSaveModService:
         except Exception as e:
             err = str(e).lower()
             if not any(k in err for k in ["wrong type", "type", "invalid remote file"]):
-                print(f"[BusinessSaveMod] Не удалось переслать voice: {e}")
+                print("[BusinessSaveMod] Не удалось переслать voice")
                 await bot.send_message(owner_id, info_text, parse_mode="HTML")
                 return
 
@@ -653,7 +676,7 @@ class BusinessSaveModService:
                 err = str(e).lower()
                 if any(k in err for k in ["wrong type", "type", "invalid remote file"]):
                     continue
-                print(f"[BusinessSaveMod] Не удалось переслать медиа ({method_name}): {e}")
+                print("[BusinessSaveMod] Не удалось переслать медиа")
                 break
 
         await bot.send_message(owner_id, info_text, parse_mode="HTML")
@@ -662,8 +685,8 @@ class BusinessSaveModService:
 
     async def handle_new_message(self, message: Message):
         bc_id = message.business_connection_id
-        owner_id = self.get_owner(bc_id)
-        if not owner_id or not await self._is_savemod_active(owner_id):
+        owner_id = await self._verified_owner(message.bot, bc_id)
+        if not owner_id:
             return
 
         await self._save_reply_media(message, owner_id)
@@ -688,7 +711,7 @@ class BusinessSaveModService:
             ttl_caption = (
                 f"🔥 <b>Самоуничтожающееся медиа</b>\n\n"
                 f"<blockquote>"
-                f"<b><a href='tg://user?id={sender_id}'>{sender_name}</a></b>\n"
+                f"<b><a href='tg://user?id={sender_id}'>{escape(sender_name)}</a></b>\n"
                 f"{safe_text}"
                 f"</blockquote>\n"
                 f'<b><a href="https://t.me/TrackerZaki_Bot">TrackerZaki_Bot</a></b>'
@@ -712,7 +735,7 @@ class BusinessSaveModService:
                 else:
                     await message.bot.send_message(chat_id=owner_id, text=ttl_caption, parse_mode="HTML")
             except Exception as e:
-                print(f"[BusinessSaveMod] Ошибка отправки TTL уведомления: {e}")
+                print("[BusinessSaveMod] Ошибка отправки TTL уведомления")
 
             forum_chat_id = await self._get_user_forum_chat_id(owner_id)
             if forum_chat_id:
@@ -746,8 +769,8 @@ class BusinessSaveModService:
 
     async def handle_edited_message(self, message: Message):
         bc_id = message.business_connection_id
-        owner_id = self.get_owner(bc_id)
-        if not owner_id or not await self._is_savemod_active(owner_id):
+        owner_id = await self._verified_owner(message.bot, bc_id)
+        if not owner_id:
             return
 
         new_text = message.text or message.caption or ""
@@ -798,8 +821,8 @@ class BusinessSaveModService:
 
     async def handle_deleted_messages(self, event: BusinessMessagesDeleted):
         bc_id = event.business_connection_id
-        owner_id = self.get_owner(bc_id)
-        if not owner_id or not await self._is_savemod_active(owner_id):
+        owner_id = await self._verified_owner(event.bot, bc_id)
+        if not owner_id:
             return
         forum_chat_id = await self._get_user_forum_chat_id(owner_id)
 
@@ -823,7 +846,7 @@ class BusinessSaveModService:
             info_text = (
                 f"🗑 <b>Удалённое сообщение</b>\n\n"
                 f"<blockquote>"
-                f"<b><a href='tg://user?id={saved.sender_id}'>{sender_name}</a></b>\n"
+                f"<b><a href='tg://user?id={saved.sender_id}'>{escape(sender_name)}</a></b>\n"
                 f"{safe_text}"
                 f"</blockquote>"
                 f'<b><a href="tg://resolve?domain=TrackerZaki_Bot">@TrackerZaki_Bot</a></b>'
@@ -876,8 +899,7 @@ class BusinessSaveModService:
                     else getattr(message, media_type, None)
                 )
                 if not media_obj:
-                    return await self.bot.send_message(
-                        forum_chat_id, message_thread_id=thread_id, text=caption, parse_mode="HTML"
+                    return await send_protected(self.bot, owner_id, "user", self.bot.send_message, forum_chat_id, message_thread_id=thread_id, text=caption, parse_mode="HTML"
                     )
                 with _ReplyMediaBuffer() as buf:
                     await self.bot.download(media_obj, destination=buf, timeout=60)
@@ -886,16 +908,13 @@ class BusinessSaveModService:
                         filename=REPLY_MEDIA_FILENAMES.get(media_type, "media.bin"),
                     )
             else:
-                return await self.bot.send_message(
-                    forum_chat_id, message_thread_id=thread_id, text=caption, parse_mode="HTML"
+                return await send_protected(self.bot, owner_id, "user", self.bot.send_message, forum_chat_id, message_thread_id=thread_id, text=caption, parse_mode="HTML"
                 )
 
             if media_type == "video_note":
-                sent = await self.bot.send_video_note(
-                    forum_chat_id, message_thread_id=thread_id, video_note=payload
+                sent = await send_protected(self.bot, owner_id, "user", self.bot.send_video_note, forum_chat_id, message_thread_id=thread_id, video_note=payload
                 )
-                await self.bot.send_message(
-                    forum_chat_id,
+                await send_protected(self.bot, owner_id, "user", self.bot.send_message, forum_chat_id,
                     message_thread_id=thread_id,
                     text=caption,
                     parse_mode="HTML",
@@ -904,39 +923,34 @@ class BusinessSaveModService:
                 )
                 return sent
             if media_type == "voice":
-                return await self.bot.send_voice(
-                    forum_chat_id,
+                return await send_protected(self.bot, owner_id, "user", self.bot.send_voice, forum_chat_id,
                     message_thread_id=thread_id,
                     voice=payload,
                     caption=caption,
                     parse_mode="HTML",
                 )
             if media_type == "video":
-                return await self.bot.send_video(
-                    forum_chat_id,
+                return await send_protected(self.bot, owner_id, "user", self.bot.send_video, forum_chat_id,
                     message_thread_id=thread_id,
                     video=payload,
                     caption=caption,
                     parse_mode="HTML",
                 )
             if media_type == "audio":
-                return await self.bot.send_audio(
-                    forum_chat_id,
+                return await send_protected(self.bot, owner_id, "user", self.bot.send_audio, forum_chat_id,
                     message_thread_id=thread_id,
                     audio=payload,
                     caption=caption,
                     parse_mode="HTML",
                 )
             if media_type == "photo":
-                return await self.bot.send_photo(
-                    forum_chat_id,
+                return await send_protected(self.bot, owner_id, "user", self.bot.send_photo, forum_chat_id,
                     message_thread_id=thread_id,
                     photo=payload,
                     caption=caption,
                     parse_mode="HTML",
                 )
-            return await self.bot.send_document(
-                forum_chat_id,
+            return await send_protected(self.bot, owner_id, "user", self.bot.send_document, forum_chat_id,
                 message_thread_id=thread_id,
                 document=payload,
                 caption=caption,
@@ -953,7 +967,7 @@ class BusinessSaveModService:
                 send_fn=_send,
             )
         except Exception as e:
-            print(f"[BusinessSaveMod] Ошибка отправки TTL-медиа в пользовательский форум {forum_chat_id}: {e}")
+            print("[BusinessSaveMod] Ошибка отправки TTL-медиа в пользовательский форум")
 
     async def _send_deleted_to_user_forum(
         self,
@@ -968,14 +982,12 @@ class BusinessSaveModService:
 
         async def _send(thread_id: int):
             if not saved.file_id:
-                return await self.bot.send_message(
-                    forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
+                return await send_protected(self.bot, owner_id, "user", self.bot.send_message, forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
                 )
 
             # Голосовое (voice) отправляем одним сообщением с подписью (caption), без второго текстового сообщения.
             try:
-                return await self.bot.send_voice(
-                    forum_chat_id,
+                return await send_protected(self.bot, owner_id, "user", self.bot.send_voice, forum_chat_id,
                     message_thread_id=thread_id,
                     voice=saved.file_id,
                     caption=info_text,
@@ -984,17 +996,14 @@ class BusinessSaveModService:
             except Exception as e:
                 err = str(e).lower()
                 if not any(k in err for k in ["wrong type", "type", "invalid remote file"]):
-                    print(f"[BusinessSaveMod] Не удалось отправить voice в форум: {e}")
-                    return await self.bot.send_message(
-                        forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
+                    print("[BusinessSaveMod] Не удалось отправить voice в форум")
+                    return await send_protected(self.bot, owner_id, "user", self.bot.send_message, forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
                     )
 
             try:
-                m = await self.bot.send_video_note(
-                    forum_chat_id, message_thread_id=thread_id, video_note=saved.file_id
+                m = await send_protected(self.bot, owner_id, "user", self.bot.send_video_note, forum_chat_id, message_thread_id=thread_id, video_note=saved.file_id
                 )
-                await self.bot.send_message(
-                    forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
+                await send_protected(self.bot, owner_id, "user", self.bot.send_message, forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
                 )
                 return m
             except Exception:
@@ -1009,18 +1018,16 @@ class BusinessSaveModService:
 
             for method_name, kwargs in send_order:
                 try:
-                    return await getattr(self.bot, method_name)(
-                        forum_chat_id, message_thread_id=thread_id, **kwargs
+                    return await send_protected(self.bot, owner_id, "user", getattr(self.bot, method_name), forum_chat_id, message_thread_id=thread_id, **kwargs
                     )
                 except Exception as e:
                     err = str(e).lower()
                     if any(k in err for k in ["wrong type", "type", "invalid remote file"]):
                         continue
-                    print(f"[BusinessSaveMod] Не удалось отправить в форум ({method_name}): {e}")
+                    print("[BusinessSaveMod] Не удалось отправить в форум ()")
                     break
 
-            return await self.bot.send_message(
-                forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
+            return await send_protected(self.bot, owner_id, "user", self.bot.send_message, forum_chat_id, message_thread_id=thread_id, text=info_text, parse_mode="HTML"
             )
 
         try:
@@ -1033,7 +1040,7 @@ class BusinessSaveModService:
                 send_fn=_send,
             )
         except Exception as e:
-            print(f"[BusinessSaveMod] Ошибка отправки в пользовательский форум {forum_chat_id}: {e}")
+            print("[BusinessSaveMod] Ошибка отправки в пользовательский форум")
 
     async def _send_edited_to_user_forum(
         self,
@@ -1047,8 +1054,7 @@ class BusinessSaveModService:
         topic_user_name = await self.get_entity_name(peer_id, bot=active_bot)
 
         async def _send(thread_id: int):
-            return await self.bot.send_message(
-                forum_chat_id,
+            return await send_protected(self.bot, owner_id, "user", self.bot.send_message, forum_chat_id,
                 message_thread_id=thread_id,
                 text=edit_text,
                 parse_mode="HTML",
@@ -1064,7 +1070,7 @@ class BusinessSaveModService:
                 send_fn=_send,
             )
         except Exception as e:
-            print(f"[BusinessSaveMod] Ошибка отправки правки в пользовательский форум {forum_chat_id}: {e}")
+            print("[BusinessSaveMod] Ошибка отправки правки в пользовательский форум")
 
 
 # ─────────────────── ГЛОБАЛЬНЫЙ ЭКЗЕМПЛЯР ─────────────────── #
