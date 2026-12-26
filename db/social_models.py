@@ -1,3 +1,4 @@
+
 from sqlalchemy import (
     Column,
     Integer,
@@ -310,4 +311,40 @@ class SocialEventHash(Base):
         DateTime(timezone=True),
         nullable=False,
         index=True,
+    )
+
+
+class SocialInviteLink(Base):
+    __tablename__ = "social_invite_links"
+
+    token_hash = Column(
+        String(64),
+        primary_key=True,
+    )
+
+    owner_id = Column(
+        BigInteger,
+        ForeignKey(
+            "user_sessions.bot_user_id",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+        index=True,
+    )
+
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    expires_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+    )
+
+    used_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
     )
