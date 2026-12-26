@@ -9,6 +9,7 @@ from sqlalchemy import (
     UniqueConstraint,
     CheckConstraint,
     func,
+    Date,
 )
 
 from db.base import Base
@@ -82,5 +83,173 @@ class StreakPair(Base):
 
     invited_by = Column(
         BigInteger,
+        nullable=False,
+    )
+
+    status = Column(
+        String(16),
+        default="pending",
+        nullable=False,
+    )
+
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    accepted_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+class StreakDailyActivity(Base):
+    __tablename__ = "streak_daily_activity"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "pair_id",
+            "activity_date",
+            name="uq_streak_daily_activity",
+        ),
+    )
+
+    id = Column(
+        BigInteger,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    pair_id = Column(
+        Integer,
+        ForeignKey(
+            "streak_pairs.id",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+
+    activity_date = Column(
+        Date,
+        nullable=False,
+    )
+
+    a_active = Column(
+        Boolean,
+        default=False,
+        nullable=False,
+    )
+
+    b_active = Column(
+        Boolean,
+        default=False,
+        nullable=False,
+    )
+
+    completed_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+class DailyChatStats(Base):
+    __tablename__ = "daily_chat_stats"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id",
+            "peer_id",
+            "activity_date",
+            name="uq_daily_chat_stats",
+        ),
+    )
+
+    id = Column(
+        BigInteger,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    owner_id = Column(
+        BigInteger,
+        ForeignKey(
+            "user_sessions.bot_user_id",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+
+    peer_id = Column(
+        BigInteger,
+        nullable=False,
+    )
+
+    activity_date = Column(
+        Date,
+        nullable=False,
+    )
+
+    messages_sent = Column(
+        Integer,
+        default=0,
+        nullable=False,
+    )
+
+    messages_received = Column(
+        Integer,
+        default=0,
+        nullable=False,
+    )
+
+    photos_sent = Column(
+        Integer,
+        default=0,
+        nullable=False,
+    )
+
+    videos_sent = Column(
+        Integer,
+        default=0,
+        nullable=False,
+    )
+
+    stickers_sent = Column(
+        Integer,
+        default=0,
+        nullable=False,
+    )
+
+    voice_messages_sent = Column(
+        Integer,
+        default=0,
+        nullable=False,
+    )
+
+    voice_duration_seconds = Column(
+        BigInteger,
+        default=0,
+        nullable=False,
+    )
+
+    video_notes_sent = Column(
+        Integer,
+        default=0,
+        nullable=False,
+    )
+
+    documents_sent = Column(
+        Integer,
+        default=0,
+        nullable=False,
+    )
+
+    created_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
         nullable=False,
     )
