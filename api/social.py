@@ -1,5 +1,6 @@
 from dataclasses import asdict
-
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from aiogram import Bot
 import os
 from fastapi import (
@@ -49,7 +50,7 @@ async def get_registered_user(
             status_code=503,
             detail="Social API disabled",
         )
-    
+
     beta_ids = {
         value.strip()
         for value in os.getenv(
@@ -57,7 +58,7 @@ async def get_registered_user(
         ).split(",")
         if value.strip()
     }
-    
+
     if str(user.id) not in beta_ids:
         raise HTTPException(
             status_code=403,
@@ -346,3 +347,22 @@ async def update_settings(
     await session.commit()
 
     return {"status": "updated"}
+
+@router.get("/statistics")
+async def get_statistics(
+    user: TelegramUser = Depends(get_registered_user),
+):
+    today = datetime.now(ZoneInfo("Europe/Kyiv"))
+
+    return {
+        "enabled": False,
+        "year": today.year,
+        "sent": 0,
+        "received": 0,
+        "photos": 0,
+        "voice_messages": 0,
+        "voice_seconds": 0,
+        "active_days": 0,
+        "first_activity": None,
+        "week": [],
+    }
