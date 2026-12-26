@@ -28,7 +28,7 @@ from core.log_security import install_private_filters
 from pathlib import Path
 from fastapi.staticfiles import StaticFiles
 from api.social import router as social_router
-
+from db.cleanup import social_event_cleanup_loop
 
 # ====================== REDIS STORAGE ======================
 redis_url = os.getenv("REDIS_URL")
@@ -122,7 +122,7 @@ if (frontend_dist / "index.html").is_file():
 async def on_startup():
     await init_db()
     asyncio.create_task(cleanup_loop())
-
+    asyncio.create_task(social_event_cleanup_loop())
 
     await user_bot_service.load_all_bots()
 

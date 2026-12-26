@@ -297,3 +297,17 @@ class ProcessedEvent(Base):
         nullable=False,
         index=True,
     )
+
+class SocialEventHash(Base):
+    __tablename__ = "social_event_hashes"
+
+    event_hash = Column(
+        String(64),
+        primary_key=True,
+    )
+
+    expires_at = Column(
+        DateTime(timezone=True),
+        nullable=False,
+        index=True,
+    )

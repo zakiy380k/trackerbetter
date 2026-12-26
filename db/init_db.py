@@ -4,6 +4,7 @@ from db.base import engine, Base
 from db.models import UserSession, SavedMessage
 
 from db.social_models import (
+    SocialEventHash,
     SocialSettings,
     StreakPair,
     StreakDailyActivity,
@@ -18,6 +19,7 @@ SOCIAL_TABLES = (
     StreakDailyActivity.__tablename__,
     DailyChatStats.__tablename__,
     ProcessedEvent.__tablename__,
+    SocialEventHash.__tablename__,
 )
 
 
