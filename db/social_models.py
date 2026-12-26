@@ -253,3 +253,47 @@ class DailyChatStats(Base):
         server_default=func.now(),
         nullable=False,
     )
+
+class ProcessedEvent(Base):
+    __tablename__ = "processed_events"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id",
+            "chat_id",
+            "message_id",
+            name="uq_processed_event",
+        ),
+    )
+
+    id = Column(
+        BigInteger,
+        primary_key=True,
+        autoincrement=True,
+    )
+
+    owner_id = Column(
+        BigInteger,
+        ForeignKey(
+            "user_sessions.bot_user_id",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+
+    chat_id = Column(
+        BigInteger,
+        nullable=False,
+    )
+
+    message_id = Column(
+        BigInteger,
+        nullable=False,
+    )
+
+    processed_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+        index=True,
+    )
