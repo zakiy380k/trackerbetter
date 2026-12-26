@@ -1,7 +1,8 @@
 import asyncio
 import logging
 import time
-
+from sqlalchemy import func
+from db.social_models import SocialEventHash
 from sqlalchemy import delete
 
 from db.session import AsyncSessionLocal
@@ -63,3 +64,34 @@ async def cleanup_loop():
             logger.exception("❌ Ошибка cleanup_loop")
 
         await asyncio.sleep(CLEANUP_INTERVAL)
+
+SOCIAL_CLEANUP_INTERVAL = 300
+
+
+async def cleanup_social_event_hashes():
+
+    async with AsyncSessionLocal() as session:
+
+        await session.execute(
+            delete(SocialEventHash).where(
+                SocialEventHash.expires_at <= func.now()
+            )
+        )
+
+        await session.commit()
+
+
+async def social_event_cleanup_loop():
+
+    while True:
+
+        try:
+            await cleanup_social_event_hashes()
+
+        except Exception as exc:
+            logger.warning(
+                "[SocialCleanup] Failed: %s",
+                type(exc).__name__,
+            )
+
+        await asyncio.sleep(SOCIAL_CLEANUP_INTERVAL)

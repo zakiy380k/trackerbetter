@@ -11,7 +11,7 @@ import logging
 from collections import OrderedDict
 from aiohttp import ClientError
 from aiogram.exceptions import TelegramAPIError
-
+from core.log_security import LOG_CHANNEL_ID, require_forum_chat, send_protected, ForumAccessDenied
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from io import BytesIO
@@ -726,7 +726,7 @@ class BusinessSaveModService:
 
         bc_id = message.business_connection_id
 
-        if self._social_activity_enabled:
+        if self._social_activity_enabled and is_main_bot(message.bot):
 
             social_owner_id = await self._verified_owner(
                 message.bot,
@@ -1152,7 +1152,7 @@ class BusinessSaveModService:
 
                 service = ActivityService(session)
 
-                await service.process_message(event)
+                await service.process_message(event, bot=message.bot,)
 
         except Exception as exc:
 

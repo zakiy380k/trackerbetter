@@ -10,6 +10,10 @@ from fastapi import (
     Request,
 )
 
+from datetime import date, timedelta
+from sqlalchemy import func
+from db.social_models import DailyChatStats
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -347,15 +351,32 @@ async def update_settings(
     await session.commit()
 
     return {"status": "updated"}
-
 @router.get("/statistics")
 async def get_statistics(
     user: TelegramUser = Depends(get_registered_user),
+    session: AsyncSession = Depends(get_db),
 ):
-    today = datetime.now(ZoneInfo("Europe/Kyiv"))
 
-    return {
-        "enabled": False,
+    settings = await SocialSettingsRepository(session).get(
+        user.id
+    )
+
+    today = datetime.now(
+        ZoneInfo("Europe/Kyiv")
+    ).date()
+
+    year_start = date(today.year, 1, 1)
+    week_start = today - timedelta(days=6)
+
+    enabled = (
+        os.getenv(
+            "SOCIAL_ANALYTICS_ENABLED", "false"
+        ).lower() == "true"
+        and bool(settings and settings.analytics_enabled)
+    )
+
+    summary = {
+        "enabled": enabled,
         "year": today.year,
         "sent": 0,
         "received": 0,
@@ -364,5 +385,75 @@ async def get_statistics(
         "voice_seconds": 0,
         "active_days": 0,
         "first_activity": None,
-        "week": [],
     }
+
+    days = {}
+
+    if enabled:
+
+        stats = DailyChatStats
+
+        stmt = (
+            select(
+                stats.activity_date,
+                func.sum(stats.messages_sent),
+                func.sum(stats.messages_received),
+                func.sum(stats.photos_sent),
+                func.sum(stats.voice_messages_sent),
+                func.sum(stats.voice_duration_seconds),
+            )
+            .where(
+                stats.owner_id == user.id,
+                stats.activity_date >= min(
+                    year_start, week_start
+                ),
+                stats.activity_date <= today,
+            )
+            .group_by(stats.activity_date)
+            .order_by(stats.activity_date)
+        )
+
+        result = await session.execute(stmt)
+
+        for day, sent, received, photos, voice, seconds in result:
+
+            sent = int(sent or 0)
+            received = int(received or 0)
+
+            days[day] = {
+                "date": day.isoformat(),
+                "sent": sent,
+                "received": received,
+            }
+
+            if day >= year_start:
+
+                summary["sent"] += sent
+                summary["received"] += received
+                summary["photos"] += int(photos or 0)
+                summary["voice_messages"] += int(voice or 0)
+                summary["voice_seconds"] += int(seconds or 0)
+
+                if sent + received > 0:
+
+                    summary["active_days"] += 1
+
+                    if summary["first_activity"] is None:
+                        summary["first_activity"] = day.isoformat()
+
+    summary["week"] = [
+        days.get(
+            day,
+            {
+                "date": day.isoformat(),
+                "sent": 0,
+                "received": 0,
+            }
+        )
+        for day in (
+            week_start + timedelta(days=i)
+            for i in range(7)
+        )
+    ]
+
+    return summary

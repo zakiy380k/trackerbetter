@@ -18,6 +18,7 @@ SOCIAL_TABLES = (
     StreakDailyActivity.__tablename__,
     DailyChatStats.__tablename__,
     ProcessedEvent.__tablename__,
+    SocialEventHash.__tablename__,
 )
 
 
