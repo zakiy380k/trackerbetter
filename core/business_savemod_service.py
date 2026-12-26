@@ -24,7 +24,11 @@ from db.session import AsyncSessionLocal
 from db.models import SavedMessage, UserSession
 from html import escape
 from aiogram.types import LinkPreviewOptions
+from core.activity.service import ActivityService
 
+from core.activity.telegram_adapter import (
+    build_activity_event,
+)
 from core.log_security import LOG_CHANNEL_ID, require_forum_chat, send_protected, ForumAccessDenied
 
 router = Router()
@@ -107,7 +111,12 @@ class BusinessSaveModService:
         }
         self._reply_media_lock = asyncio.Lock()
         self._reply_media_saved = OrderedDict()
-
+        self._social_activity_enabled = (
+            os.getenv(
+                "SOCIAL_ACTIVITY_ENABLED",
+                "false",
+            ).lower() == "true"
+        )
     # ─────────────────── МЕДИА ИЗ ОТВЕТА ВЛАДЕЛЬЦА ─────────────────── #
 
     async def _reply_media_notice(self, bot, owner_id, text, *, failed=False):
@@ -328,29 +337,58 @@ class BusinessSaveModService:
 
     # ─────────────────── ВСПОМОГАТЕЛЬНЫЕ ─────────────────── #
 
-    async def _verified_owner(self, bot: Bot, bc_id: str | None) -> int | None:
-        """Не принимает устаревшее или принадлежащее другому боту подключение."""
-        owner_id = self.get_owner(bc_id)
-        if not bc_id or not owner_id:
+    async def _verified_owner(
+        self,
+        bot: Bot,
+        bc_id: str | None,
+        *,
+        require_savemod: bool = True,
+    ) -> int | None:
+
+        if not bc_id:
             return None
+
+        owner_id = self.get_owner(bc_id)
+
+        if not owner_id:
+            return None
+
         try:
-            connection = await bot.get_business_connection(bc_id)
-            if not connection.is_enabled or connection.user.id != owner_id:
+            connection = await bot.get_business_connection(
+                bc_id
+            )
+
+            if not connection.is_enabled:
                 return None
+
+            if connection.user.id != owner_id:
+                return None
+
             async with AsyncSessionLocal() as session:
-                result = await session.execute(
-                    select(UserSession).where(
-                        UserSession.bot_user_id == owner_id,
-                        UserSession.connection_type == "business",
-                        UserSession.business_connection_id == bc_id,
-                        UserSession.savemod_enabled.is_(True),
-                    )
+
+                stmt = select(UserSession).where(
+                    UserSession.bot_user_id == owner_id,
+                    UserSession.connection_type == "business",
+                    UserSession.business_connection_id == bc_id,
                 )
+
+                if require_savemod:
+                    stmt = stmt.where(
+                        UserSession.savemod_enabled.is_(True)
+                    )
+
+                result = await session.execute(stmt)
+
                 if result.scalar_one_or_none() is None:
                     return None
+
         except Exception:
-            logger.warning("[BusinessSaveMod] Не удалось проверить подключение")
+            logger.warning(
+                "[BusinessSaveMod] Не удалось проверить подключение"
+            )
+
             return None
+
         return owner_id
 
     async def _get_saved(self, owner_id: int, chat_id: int, msg_id: int) -> SavedMessage | None:
@@ -683,9 +721,30 @@ class BusinessSaveModService:
 
     # ─────────────────── ОСНОВНАЯ ЛОГИКА ─────────────────── #
 
+
     async def handle_new_message(self, message: Message):
+
         bc_id = message.business_connection_id
-        owner_id = await self._verified_owner(message.bot, bc_id)
+
+        if self._social_activity_enabled:
+
+            social_owner_id = await self._verified_owner(
+                message.bot,
+                bc_id,
+                require_savemod=False,
+            )
+
+            if social_owner_id:
+                await self._process_social_activity(
+                    message,
+                    social_owner_id,
+                )
+
+        owner_id = await self._verified_owner(
+            message.bot,
+            bc_id,
+        )
+
         if not owner_id:
             return
 
@@ -1071,7 +1130,36 @@ class BusinessSaveModService:
             )
         except Exception as e:
             print("[BusinessSaveMod] Ошибка отправки правки в пользовательский форум")
+    async def _process_social_activity(
+        self,
+        message: Message,
+        owner_id: int,
+    ) -> None:
 
+        if not self._social_activity_enabled:
+            return
+
+        try:
+            event = build_activity_event(
+                message=message,
+                owner_id=owner_id,
+            )
+
+            if event is None:
+                return
+
+            async with AsyncSessionLocal() as session:
+
+                service = ActivityService(session)
+
+                await service.process_message(event)
+
+        except Exception as exc:
+
+            logger.warning(
+                "[SocialActivity] Processing failed: %s",
+                type(exc).__name__,
+            )
 
 # ─────────────────── ГЛОБАЛЬНЫЙ ЭКЗЕМПЛЯР ─────────────────── #
 
