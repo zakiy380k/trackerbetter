@@ -726,12 +726,23 @@ class BusinessSaveModService:
 
         bc_id = message.business_connection_id
 
+        logger.warning(
+            "[SocialDebug] Business message: activity=%s, main_bot=%s",
+            self._social_activity_enabled,
+            is_main_bot(message.bot),
+        )
+
         if self._social_activity_enabled and is_main_bot(message.bot):
 
             social_owner_id = await self._verified_owner(
                 message.bot,
                 bc_id,
                 require_savemod=False,
+            )
+
+            logger.warning(
+                "[SocialDebug] Owner verified: %s",
+                social_owner_id is not None,
             )
 
             if social_owner_id:
@@ -750,59 +761,135 @@ class BusinessSaveModService:
 
         await self._save_reply_media(message, owner_id)
 
-        if await self._get_saved(owner_id, message.chat.id, message.message_id):
+        if await self._get_saved(
+            owner_id,
+            message.chat.id,
+            message.message_id,
+        ):
             return
 
         text = message.text or message.caption or ""
         is_ttl = self._check_ttl(message)
         media_type = self._detect_media_type(message)
-        prefix = "🔥 <b>САМОУНИЧТОЖАЮЩЕЕСЯ МЕДИА</b>\n" if is_ttl else ""
+        prefix = (
+            "🔥 <b>САМОУНИЧТОЖАЮЩЕЕСЯ МЕДИА</b>\n"
+            if is_ttl
+            else ""
+        )
 
-        sender_id = message.from_user.id if message.from_user else 0
-        sender_name = await self.get_entity_name(sender_id, bot=message.bot)
+        sender_id = (
+            message.from_user.id
+            if message.from_user
+            else 0
+        )
+
+        sender_name = await self.get_entity_name(
+            sender_id,
+            bot=message.bot,
+        )
 
         file_id = None
+
         if media_type:
-            file_id = await self._save_media_to_log(message, owner_id, prefix)
+            file_id = await self._save_media_to_log(
+                message,
+                owner_id,
+                prefix,
+            )
 
         if is_ttl:
             safe_text = escape(text)
+
             ttl_caption = (
                 f"🔥 <b>Самоуничтожающееся медиа</b>\n\n"
                 f"<blockquote>"
-                f"<b><a href='tg://user?id={sender_id}'>{escape(sender_name)}</a></b>\n"
+                f"<b><a href='tg://user?id={sender_id}'>"
+                f"{escape(sender_name)}</a></b>\n"
                 f"{safe_text}"
                 f"</blockquote>\n"
-                f'<b><a href="https://t.me/TrackerZaki_Bot">TrackerZaki_Bot</a></b>'
+                f'<b><a href="https://t.me/TrackerZaki_Bot">'
+                f'TrackerZaki_Bot</a></b>'
             )
+
             try:
                 if file_id:
-                    send_kwargs = {"chat_id": owner_id, "caption": ttl_caption, "parse_mode": "HTML"}
-                    if media_type == "photo":
-                        await message.bot.send_photo(photo=file_id, **send_kwargs)
-                    elif media_type == "video":
-                        await message.bot.send_video(video=file_id, **send_kwargs)
-                    elif media_type == "voice":
-                        await message.bot.send_voice(voice=file_id, **send_kwargs)
-                    elif media_type == "audio":
-                        await message.bot.send_audio(audio=file_id, **send_kwargs)
-                    elif media_type == "video_note":
-                        await message.bot.send_video_note(chat_id=owner_id, video_note=file_id)
-                        await message.bot.send_message(chat_id=owner_id, text=ttl_caption, parse_mode="HTML")
-                    else:
-                        await message.bot.send_document(document=file_id, **send_kwargs)
-                else:
-                    await message.bot.send_message(chat_id=owner_id, text=ttl_caption, parse_mode="HTML")
-            except Exception as e:
-                print("[BusinessSaveMod] Ошибка отправки TTL уведомления")
 
-            forum_chat_id = await self._get_user_forum_chat_id(owner_id)
+                    send_kwargs = {
+                        "chat_id": owner_id,
+                        "caption": ttl_caption,
+                        "parse_mode": "HTML",
+                    }
+
+                    if media_type == "photo":
+                        await message.bot.send_photo(
+                            photo=file_id,
+                            **send_kwargs,
+                        )
+
+                    elif media_type == "video":
+                        await message.bot.send_video(
+                            video=file_id,
+                            **send_kwargs,
+                        )
+
+                    elif media_type == "voice":
+                        await message.bot.send_voice(
+                            voice=file_id,
+                            **send_kwargs,
+                        )
+
+                    elif media_type == "audio":
+                        await message.bot.send_audio(
+                            audio=file_id,
+                            **send_kwargs,
+                        )
+
+                    elif media_type == "video_note":
+                        await message.bot.send_video_note(
+                            chat_id=owner_id,
+                            video_note=file_id,
+                        )
+
+                        await message.bot.send_message(
+                            chat_id=owner_id,
+                            text=ttl_caption,
+                            parse_mode="HTML",
+                        )
+
+                    else:
+                        await message.bot.send_document(
+                            document=file_id,
+                            **send_kwargs,
+                        )
+
+                else:
+                    await message.bot.send_message(
+                        chat_id=owner_id,
+                        text=ttl_caption,
+                        parse_mode="HTML",
+                    )
+
+            except Exception as e:
+                print(
+                    "[BusinessSaveMod] "
+                    "Ошибка отправки TTL уведомления"
+                )
+
+            forum_chat_id = await self._get_user_forum_chat_id(
+                owner_id
+            )
+
             if forum_chat_id:
+
                 peer_id = (
                     message.chat.id
-                    if (message.chat and message.chat.id != owner_id)
+                    if (
+                        message.chat
+                        and message.chat.id != owner_id
+                    )
                     else (sender_id or owner_id)
                 )
+
                 await self._send_ttl_to_user_forum(
                     forum_chat_id=forum_chat_id,
                     owner_id=owner_id,
@@ -814,15 +901,21 @@ class BusinessSaveModService:
                 )
 
         async with AsyncSessionLocal() as session:
+
             saved = SavedMessage(
                 owner_bot_id=owner_id,
                 chat_id=message.chat.id,
                 message_id=message.message_id,
                 sender_id=sender_id,
                 text=text,
-                date=int(message.date.timestamp()) if message.date else 0,
+                date=(
+                    int(message.date.timestamp())
+                    if message.date
+                    else 0
+                ),
                 file_id=file_id,
             )
+
             session.add(saved)
             await session.commit()
 
@@ -1146,13 +1239,35 @@ class BusinessSaveModService:
             )
 
             if event is None:
+
+                logger.warning(
+                    "[SocialDebug] Event rejected by adapter"
+                )
+
                 return
+
+            logger.warning(
+                "[SocialDebug] Event accepted: outgoing=%s",
+                event.is_outgoing,
+            )
 
             async with AsyncSessionLocal() as session:
 
                 service = ActivityService(session)
 
-                await service.process_message(event, bot=message.bot,)
+                result = await service.process_message(
+                    event,
+                    bot=message.bot,
+                )
+
+                logger.warning(
+                    "[SocialDebug] Result: processed=%s, "
+                    "duplicate=%s, streak=%s, statistics=%s",
+                    result.processed,
+                    result.duplicate,
+                    result.streak_recorded,
+                    result.statistics_recorded,
+                )
 
         except Exception as exc:
 
