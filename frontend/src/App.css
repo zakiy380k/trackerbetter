@@ -1,0 +1,304 @@
+import { useState } from 'react'
+
+import BottomNav from './components/BottomNav'
+import StreaksPage from './pages/StreaksPage'
+import FriendsPage from './pages/FriendsPage'
+import ProfilePage from './pages/ProfilePage'
+
+import type { Tab } from './components/BottomNav'
+import type { Streak } from './types/streak'
+import type { Invitation } from './types/invitation'
+
+import type {
+  UserProfile,
+  SocialSettings,
+  SettingKey,
+} from './types/profile'
+
+
+// Демонстрационные огоньки
+const demoStreaks: Streak[] = [
+  {
+    pair_id: 1,
+    peer_id: 101,
+    peer_name: 'Андрей',
+    current_streak: 47,
+    best_streak: 52,
+    my_activity_today: true,
+    peer_activity_today: true,
+    today_completed: true,
+    flame_visible: true,
+  },
+  {
+    pair_id: 2,
+    peer_id: 102,
+    peer_name: 'Максим',
+    current_streak: 14,
+    best_streak: 21,
+    my_activity_today: true,
+    peer_activity_today: false,
+    today_completed: false,
+    flame_visible: true,
+  },
+  {
+    pair_id: 3,
+    peer_id: 103,
+    peer_name: 'Артём',
+    current_streak: 3,
+    best_streak: 3,
+    my_activity_today: false,
+    peer_activity_today: true,
+    today_completed: false,
+    flame_visible: true,
+  },
+]
+
+
+// Демонстрационные приглашения
+const demoInvitations: Invitation[] = [
+  {
+    id: 4,
+    peer_id: 104,
+    peer_name: 'Дима',
+    direction: 'incoming',
+    created_at: new Date().toISOString(),
+  },
+]
+
+
+// Демонстрационный пользователь
+const demoUser: UserProfile = {
+  id: 100,
+  first_name: 'Даниил',
+  last_name: null,
+  username: 'demo',
+  photo_url: null,
+  business_configured: true,
+}
+
+
+function App() {
+
+  const [activeTab, setActiveTab] =
+    useState<Tab>('streaks')
+
+  const [streaks, setStreaks] =
+    useState<Streak[]>(demoStreaks)
+
+  const [invitations, setInvitations] =
+    useState<Invitation[]>(demoInvitations)
+
+  const [settings, setSettings] =
+    useState<SocialSettings>({
+      streaks_enabled: true,
+      analytics_enabled: false,
+    })
+
+
+  // Создание приглашения
+  function createInvitation(
+    peerId: number
+  ): string | null {
+
+    if (!settings.streaks_enabled) {
+      return 'Сначала включи огоньки в настройках'
+    }
+
+    if (peerId === demoUser.id) {
+      return 'Нельзя пригласить самого себя'
+    }
+
+    if (streaks.some(item => item.peer_id === peerId)) {
+      return 'У вас уже есть общий огонёк'
+    }
+
+    if (invitations.some(item => item.peer_id === peerId)) {
+      return 'Приглашение уже существует'
+    }
+
+    if (peerId !== 105) {
+      return 'Пользователь не найден. Для демо введи 105.'
+    }
+
+    setInvitations(previous => [
+      ...previous,
+      {
+        id: Date.now(),
+        peer_id: peerId,
+        peer_name: 'Илья',
+        direction: 'outgoing',
+        created_at: new Date().toISOString(),
+      },
+    ])
+
+    return null
+  }
+
+
+  // Принятие и отклонение приглашения
+  function replyInvitation(
+    id: number,
+    accept: boolean
+  ) {
+
+    if (accept && !settings.streaks_enabled) return
+
+    const invitation = invitations.find(
+      item =>
+        item.id === id &&
+        item.direction === 'incoming'
+    )
+
+    if (!invitation) return
+
+    if (accept) {
+      setStreaks(previous => [
+        ...previous,
+        {
+          pair_id: invitation.id,
+          peer_id: invitation.peer_id,
+          peer_name: invitation.peer_name,
+          current_streak: 0,
+          best_streak: 0,
+          my_activity_today: false,
+          peer_activity_today: false,
+          today_completed: false,
+          flame_visible: false,
+        },
+      ])
+    }
+
+    setInvitations(previous =>
+      previous.filter(item => item.id !== id)
+    )
+  }
+
+
+  // Изменение настроек
+  function updateSetting(
+    key: SettingKey,
+    enabled: boolean
+  ) {
+    setSettings(previous => ({
+      ...previous,
+      [key]: enabled,
+    }))
+  }
+
+
+  return (
+    <main className="app">
+
+      <header>
+        <h2>
+          Tracker<span>Better</span>
+        </h2>
+      </header>
+
+      <p className="demo-note">
+        Демонстрационный режим
+      </p>
+
+
+      {/* Огоньки */}
+      {activeTab === 'streaks' &&
+        settings.streaks_enabled && (
+          <StreaksPage
+            streaks={streaks}
+          />
+      )}
+
+
+      {/* Друзья */}
+      {activeTab === 'friends' &&
+        settings.streaks_enabled && (
+          <FriendsPage
+            invitations={invitations}
+            onInvite={createInvitation}
+            onReply={replyInvitation}
+          />
+      )}
+
+
+      {/* Отключённые огоньки */}
+      {(activeTab === 'streaks' ||
+        activeTab === 'friends') &&
+        !settings.streaks_enabled && (
+
+          <div className="glass-panel">
+
+            <h3>Огоньки отключены</h3>
+
+            <p className="muted">
+              Включи огоньки в настройках,
+              чтобы создавать серии с друзьями.
+            </p>
+
+            <button
+              className="primary-button"
+              onClick={() => setActiveTab('profile')}
+            >
+              Открыть настройки
+            </button>
+
+          </div>
+      )}
+
+
+      {/* Статистика */}
+      {activeTab === 'statistics' && (
+        <section>
+
+          <h2>Статистика</h2>
+
+          {!settings.analytics_enabled ? (
+            <div className="glass-panel">
+
+              <h3>Статистика отключена</h3>
+
+              <p className="muted">
+                Разреши сбор статистики для
+                будущих итогов года.
+              </p>
+
+              <button
+                className="primary-button"
+                onClick={() => setActiveTab('profile')}
+              >
+                Открыть настройки
+              </button>
+
+            </div>
+          ) : (
+            <div className="glass-panel">
+              <p>
+                Экран статистики ещё разрабатывается.
+              </p>
+            </div>
+          )}
+
+        </section>
+      )}
+
+
+      {/* Профиль */}
+      {activeTab === 'profile' && (
+        <ProfilePage
+          user={demoUser}
+          settings={settings}
+          onChange={updateSetting}
+        />
+      )}
+
+
+      {/* Нижняя навигация */}
+      <BottomNav
+        activeTab={activeTab}
+        onChange={setActiveTab}
+      />
+
+    </main>
+  )
+}
+
+export default App

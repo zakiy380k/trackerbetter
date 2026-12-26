@@ -3,11 +3,11 @@ import hmac
 import asyncio
 import logging
 from fastapi import FastAPI, Request
-
+from api.social import router as social_router
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.redis import RedisStorage
 from redis.asyncio import Redis
-
+from bot.handlers import streaks
 from config import BOT_TOKEN, WEBHOOK_URL, WEBHOOK_PATH
 from aiogram.types import Update
 from bot.handlers import start, terms, auth, tracker
@@ -25,6 +25,10 @@ from db.init_db import init_db   # ← Добавили импорт
 from db.cleanup import cleanup_loop
 from core.forum_group import forum_router
 from core.log_security import install_private_filters
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+from api.social import router as social_router
+
 
 # ====================== REDIS STORAGE ======================
 redis_url = os.getenv("REDIS_URL")
@@ -70,6 +74,10 @@ dp["savemod_service"] = savemod_service
 dp["auth_service"] = auth_service
 dp["session_manager"] = session_manager
 dp["business_savemod_service"] = business_service
+dp.include_router(start.router)
+dp.include_router(streaks.router)  # Новый
+dp.include_router(terms.router)
+dp.include_router(auth.router)
 
 # Настройка хендлеров
 tracker.setup_tracker_handlers(tracker_service, savemod_service)
@@ -89,6 +97,26 @@ install_private_filters(dp, forum_router)
 
 # ====================== FASTAPI ======================
 app = FastAPI(title="TrackerZaki Bot")
+
+app.state.bot = bot
+
+app.include_router(social_router)
+
+frontend_dist = (
+    Path(__file__).resolve().parent
+    / "frontend"
+    / "dist"
+)
+
+if (frontend_dist / "index.html").is_file():
+    app.mount(
+        "/social",
+        StaticFiles(
+            directory=frontend_dist,
+            html=True,
+        ),
+        name="social-miniapp",
+    )
 
 @app.on_event("startup")
 async def on_startup():

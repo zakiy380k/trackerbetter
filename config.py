@@ -14,7 +14,9 @@ BOT_TOKEN = os.getenv("BOT_TOKEN")
 WEBHOOK_URL = os.getenv("WEBHOOK_URL")
 WEBHOOK_PATH = "/telegram/webhook"
 
-
+SOCIAL_MINIAPP_URL = os.getenv(
+    "SOCIAL_MINIAPP_URL", ""
+).strip()
 
 LOCAL_TZ = timezone("Europe/Kyiv")
 UTC_TZ = UTC
