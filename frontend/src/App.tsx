@@ -6,6 +6,7 @@ import {
 
 import BottomNav from './components/BottomNav'
 import PageTransition from './components/PageTransition'
+import { IncomingInviteLink, getInviteToken, type CreatedInviteLink } from './components/InviteLinks'
 
 import StreaksPage from './pages/StreaksPage'
 import FriendsPage from './pages/FriendsPage'
@@ -129,8 +130,14 @@ function App() {
 
   // ================== STATE ==================
 
+  const [inviteToken, setInviteToken] = useState<string | null>(
+    () => isTelegram ? getInviteToken() : null
+  )
+
+  const [inviteLink, setInviteLink] = useState<CreatedInviteLink | null>(null)
+
   const [activeTab, setActiveTab] =
-    useState<Tab>('streaks')
+    useState<Tab>(inviteToken !== null ? 'friends' : 'streaks')
 
   const [user, setUser] =
     useState<UserProfile | null>(
@@ -386,6 +393,25 @@ function App() {
   }
 
 
+  // ================== INVITE LINK ==================
+
+  async function redeemInviteLink(token: string): Promise<string | null> {
+    if (!isTelegram) return 'Открой приложение через Telegram'
+
+    const problem = await runMutation(async () => {
+      await api.redeemInviteLink(token)
+      setInviteToken(null)
+      setActiveTab('friends')
+    })
+
+    if (!problem) {
+      setActionMessage('Запрос отправлен. Друг должен подтвердить его во входящих приглашениях.')
+    }
+
+    return problem
+  }
+
+
   // ================== REPLY INVITATION ==================
 
   async function replyInvitation(
@@ -580,6 +606,18 @@ function App() {
       )}
 
 
+      {isTelegram && inviteToken !== null && (
+        <IncomingInviteLink
+          token={inviteToken}
+          streaksEnabled={settings.streaks_enabled}
+          businessConfigured={user.business_configured}
+          busy={busy}
+          onSettings={() => changeTab('profile')}
+          onClose={() => setInviteToken(null)}
+          onRedeem={redeemInviteLink}
+        />
+      )}
+
       <PageTransition tab={activeTab}>
 
         {/* Огоньки */}
@@ -606,6 +644,10 @@ function App() {
 
               <FriendsPage
                 invitations={invitations}
+                isTelegram={isTelegram}
+                businessConfigured={user.business_configured}
+                inviteLink={inviteLink}
+                onInviteLink={setInviteLink}
                 onInvite={createInvitation}
                 onReply={replyInvitation}
               />
