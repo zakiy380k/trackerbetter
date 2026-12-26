@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
-
+from core.social_access import is_social_audience_allowed
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -273,17 +273,9 @@ class ActivityService:
 
         # Ограничиваем сбор участниками бета-версии.
 
-        beta_ids = {
-            value.strip()
-            for value in os.getenv(
-                "SOCIAL_BETA_USER_IDS", ""
-            ).split(",")
-            if value.strip()
-        }
-
         if (
-            str(event.owner_id) not in beta_ids
-            or str(event.peer_id) not in beta_ids
+            not is_social_audience_allowed(event.owner_id)
+            or not is_social_audience_allowed(event.peer_id)
         ):
             return ActivityResult()
 

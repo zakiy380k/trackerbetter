@@ -9,7 +9,7 @@ from fastapi import (
     HTTPException,
     Request,
 )
-
+from core.social_access import is_social_audience_allowed
 from datetime import date, timedelta
 from sqlalchemy import func
 from db.social_models import DailyChatStats
@@ -44,30 +44,27 @@ router = APIRouter(
     prefix="/api/social",
     tags=["Social"],
 )
-
 async def get_registered_user(
     user: TelegramUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ) -> TelegramUser:
-    if os.getenv("SOCIAL_API_ENABLED", "false").lower() != "true":
+
+    if os.getenv(
+        "SOCIAL_API_ENABLED", "false"
+    ).lower() != "true":
+
         raise HTTPException(
             status_code=503,
             detail="Social API disabled",
         )
 
-    beta_ids = {
-        value.strip()
-        for value in os.getenv(
-            "SOCIAL_BETA_USER_IDS", ""
-        ).split(",")
-        if value.strip()
-    }
+    if not is_social_audience_allowed(user.id):
 
-    if str(user.id) not in beta_ids:
         raise HTTPException(
             status_code=403,
             detail="Social beta unavailable",
         )
+
     result = await session.execute(
         select(UserSession).where(
             UserSession.bot_user_id == user.id
@@ -82,7 +79,6 @@ async def get_registered_user(
         )
 
     return user
-
 @router.get("/me")
 async def get_me(
     user: TelegramUser = Depends(get_registered_user),
