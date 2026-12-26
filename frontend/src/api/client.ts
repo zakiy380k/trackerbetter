@@ -1,5 +1,5 @@
 import type { Streak } from '../types/streak'
-import type { Invitation } from '../types/invitation'
+import type { Invitation, InviteLink, InviteLinkPreview } from '../types/invitation'
 import type { Statistics } from '../types/statistics'
 
 import type {
@@ -9,6 +9,10 @@ import type {
 
 
 const errorMessages: Record<string, string> = {
+  invite_link_unavailable: 'Ссылка уже использована или срок её действия истёк',
+  too_many_invite_links: 'Слишком много ссылок. Попробуй позже.',
+  telegram_unavailable: 'Telegram временно недоступен. Попробуй позже.',
+  bot_username_unavailable: 'Не удалось получить имя бота',
   self_invite: 'Нельзя пригласить самого себя',
   user_not_found: 'Друг не зарегистрирован в TrackerBetter',
   business_not_connected: 'Обоим нужно подключить Business',
@@ -56,12 +60,6 @@ async function request<T>(
     )
   }
 
-  if (response.status === 403) {
-    throw new Error(
-      'Сначала зарегистрируйся в TrackerBetter'
-    )
-  }
-
   if (!response.ok) {
     const data = await response.json().catch(() => null)
 
@@ -72,7 +70,9 @@ async function request<T>(
 
     throw new Error(
       errorMessages[detail] ??
-      'Не удалось выполнить запрос. Обнови данные перед повтором.'
+      (response.status === 403
+        ? 'Сначала зарегистрируйся в TrackerBetter'
+        : 'Не удалось выполнить запрос. Обнови данные перед повтором.')
     )
   }
 
@@ -112,6 +112,27 @@ export const api = {
         }),
       }
     ),
+
+
+  // Одноразовые приглашения по ссылке
+
+  createInviteLink: () =>
+    request<InviteLink>('/invite-links', {
+      method: 'POST',
+    }),
+
+  previewInviteLink: (token: string, signal?: AbortSignal) =>
+    request<InviteLinkPreview>('/invite-links/preview', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+      signal,
+    }),
+
+  redeemInviteLink: (token: string) =>
+    request<{ status: string; pair_id: number }>('/invite-links/redeem', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
 
 
   // Принятие приглашения
