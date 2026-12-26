@@ -192,3 +192,31 @@ class StreakRepository:
         result = await self.session.execute(stmt)
 
         return result.scalar_one_or_none()
+
+    
+
+
+    async def decline_pair(
+        self,
+        pair_id: int,
+        user_id: int,
+    ) -> bool:
+
+        stmt = (
+            update(StreakPair)
+            .where(
+                StreakPair.id == pair_id,
+                StreakPair.status == "pending",
+                StreakPair.invited_by != user_id,
+                or_(
+                    StreakPair.user_a_id == user_id,
+                    StreakPair.user_b_id == user_id,
+                ),
+            )
+            .values(status="declined")
+            .returning(StreakPair.id)
+        )
+
+        result = await self.session.execute(stmt)
+
+        return result.scalar_one_or_none() is not None
