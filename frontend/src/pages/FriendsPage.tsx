@@ -1,9 +1,14 @@
 import { useState } from 'react'
 import type { Invitation } from '../types/invitation'
+import { InviteLinkShare, type CreatedInviteLink } from '../components/InviteLinks'
 
 
 interface FriendsPageProps {
   invitations: Invitation[]
+  isTelegram: boolean
+  businessConfigured: boolean
+  inviteLink: CreatedInviteLink | null
+  onInviteLink: (link: CreatedInviteLink) => void
 
   onInvite: (peerId: number) =>
     Promise<string | null>
@@ -15,6 +20,10 @@ interface FriendsPageProps {
 
 function FriendsPage({
   invitations,
+  isTelegram,
+  businessConfigured,
+  inviteLink,
+  onInviteLink,
   onInvite,
   onReply,
 }: FriendsPageProps) {
@@ -84,11 +93,18 @@ function FriendsPage({
       <h2>Друзья</h2>
 
 
-      {/* Создание приглашения */}
+      <InviteLinkShare
+        isTelegram={isTelegram}
+        businessConfigured={businessConfigured}
+        link={inviteLink}
+        onLink={onInviteLink}
+      />
+
+      {/* Запасной способ приглашения */}
 
       <div className="glass-panel">
 
-        <h3>Пригласить друга</h3>
+        <h3>Пригласить по Telegram ID</h3>
 
         <input
           className="glass-input"
