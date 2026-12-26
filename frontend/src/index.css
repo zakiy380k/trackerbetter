@@ -747,3 +747,82 @@ progress {
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+/* Приглашения по ссылке */
+
+.invite-link-panel p,
+.invite-preview-panel p {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.invite-link-input {
+  font-size: 14px;
+  text-overflow: ellipsis;
+  cursor: text;
+}
+
+.invite-secondary-button {
+  width: 100%;
+  margin-top: 10px;
+  padding: 13px;
+  border: 1px solid var(--glass-border);
+  border-radius: 15px;
+  background: var(--glass);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.invite-secondary-button:active {
+  transform: scale(0.96);
+}
+
+.invite-link-panel button:disabled,
+.invite-preview-panel button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.invite-link-hint {
+  font-size: 13px;
+  margin: 10px 0 0;
+}
+
+.invite-preview-panel {
+  margin-bottom: 16px;
+  border-color: #ffac7540;
+  background:
+    radial-gradient(ellipse at 90% 0%, #ffac7514, transparent 70%),
+    var(--glass);
+}
+
+.invite-preview-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.invite-preview-heading h3 {
+  margin: 0;
+}
+
+.invite-preview-flame {
+  font-size: 30px;
+  filter: drop-shadow(0 0 12px #ff8b4660);
+}
+
+.invite-preview-name {
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .invite-secondary-button {
+    transition: none;
+  }
+}
