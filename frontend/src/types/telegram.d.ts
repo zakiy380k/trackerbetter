@@ -1,5 +1,7 @@
 interface TelegramWebApp {
   initData: string
+  initDataUnsafe?: { start_param?: string }
+  openTelegramLink?: (url: string) => void
 
   ready: () => void
   expand: () => void
