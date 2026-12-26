@@ -3,7 +3,7 @@ import hmac
 import asyncio
 import logging
 from fastapi import FastAPI, Request
-
+from api.social import router as social_router
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.redis import RedisStorage
 from redis.asyncio import Redis
@@ -89,6 +89,10 @@ install_private_filters(dp, forum_router)
 
 # ====================== FASTAPI ======================
 app = FastAPI(title="TrackerZaki Bot")
+
+app.state.bot = bot
+
+app.include_router(social_router)
 
 @app.on_event("startup")
 async def on_startup():
