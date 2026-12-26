@@ -726,7 +726,7 @@ class BusinessSaveModService:
 
         bc_id = message.business_connection_id
 
-        logger.warning(
+        logger.debug(
             "[SocialDebug] Business message: activity=%s, main_bot=%s",
             self._social_activity_enabled,
             is_main_bot(message.bot),
@@ -740,7 +740,7 @@ class BusinessSaveModService:
                 require_savemod=False,
             )
 
-            logger.warning(
+            logger.debug(
                 "[SocialDebug] Owner verified: %s",
                 social_owner_id is not None,
             )
