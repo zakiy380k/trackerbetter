@@ -58,7 +58,7 @@ class StreakRepository:
                 status="pending",
             )
             .on_conflict_do_nothing(
-                constraint="uq_streak_pair"
+               index_elements=["user_a_id", "user_b_id"]
             )
             .returning(StreakPair)
         )

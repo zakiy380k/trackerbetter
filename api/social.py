@@ -1,7 +1,7 @@
 from dataclasses import asdict
 
 from aiogram import Bot
-
+import os
 from fastapi import (
     APIRouter,
     Depends,
@@ -44,7 +44,25 @@ async def get_registered_user(
     user: TelegramUser = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ) -> TelegramUser:
-
+    if os.getenv("SOCIAL_API_ENABLED", "false").lower() != "true":
+        raise HTTPException(
+            status_code=503,
+            detail="Social API disabled",
+        )
+    
+    beta_ids = {
+        value.strip()
+        for value in os.getenv(
+            "SOCIAL_BETA_USER_IDS", ""
+        ).split(",")
+        if value.strip()
+    }
+    
+    if str(user.id) not in beta_ids:
+        raise HTTPException(
+            status_code=403,
+            detail="Social beta unavailable",
+        )
     result = await session.execute(
         select(UserSession).where(
             UserSession.bot_user_id == user.id
