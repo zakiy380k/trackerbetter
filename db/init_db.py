@@ -10,6 +10,7 @@ from db.social_models import (
     StreakDailyActivity,
     DailyChatStats,
     ProcessedEvent,
+    SocialInviteLink,
 )
 
 
@@ -20,6 +21,7 @@ SOCIAL_TABLES = (
     DailyChatStats.__tablename__,
     ProcessedEvent.__tablename__,
     SocialEventHash.__tablename__,
+    SocialInviteLink.__tablename__,
 )
 
 
