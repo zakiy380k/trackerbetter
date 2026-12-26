@@ -74,10 +74,7 @@ dp["savemod_service"] = savemod_service
 dp["auth_service"] = auth_service
 dp["session_manager"] = session_manager
 dp["business_savemod_service"] = business_service
-dp.include_router(start.router)
-dp.include_router(streaks.router)  # Новый
-dp.include_router(terms.router)
-dp.include_router(auth.router)
+
 
 # Настройка хендлеров
 tracker.setup_tracker_handlers(tracker_service, savemod_service)
@@ -93,7 +90,10 @@ dp.include_router(auth.router)
 dp.include_router(tracker.router)
 dp.include_router(admin.router)
 dp.include_router(forum_router)
+dp.include_router(streaks.router)  # Новый
 install_private_filters(dp, forum_router)
+
+
 
 # ====================== FASTAPI ======================
 app = FastAPI(title="TrackerZaki Bot")
