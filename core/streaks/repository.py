@@ -220,3 +220,27 @@ class StreakRepository:
         result = await self.session.execute(stmt)
 
         return result.scalar_one_or_none() is not None
+
+    async def get_pair_for_update(
+        self,
+        first_user_id: int,
+        second_user_id: int,
+    ) -> StreakPair | None:
+
+        user_a_id, user_b_id = sorted(
+            (first_user_id, second_user_id)
+        )
+
+        stmt = (
+            select(StreakPair)
+            .where(
+                StreakPair.user_a_id == user_a_id,
+                StreakPair.user_b_id == user_b_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+
+        result = await self.session.execute(stmt)
+
+        return result.scalar_one_or_none()

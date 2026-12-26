@@ -13,3 +13,4 @@ aiogram[redis]
 asyncpg
 jinja2
 greenlet
+tzdata
