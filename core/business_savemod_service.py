@@ -29,7 +29,7 @@ from core.activity.service import ActivityService
 from core.activity.telegram_adapter import (
     build_activity_event,
 )
-from core.log_security import LOG_CHANNEL_ID, require_forum_chat, send_protected, ForumAccessDenied
+from core.log_security import LOG_CHANNEL_ID, require_forum_chat, send_protected, ForumAccessDenied, is_main_bot
 
 router = Router()
 
