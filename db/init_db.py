@@ -4,6 +4,7 @@ from db.base import engine, Base
 from db.models import UserSession, SavedMessage
 
 from db.social_models import (
+    SocialEventHash,
     SocialSettings,
     StreakPair,
     StreakDailyActivity,
